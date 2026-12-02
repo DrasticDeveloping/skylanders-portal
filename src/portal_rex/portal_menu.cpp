@@ -5158,6 +5158,9 @@ void QuickSwap(DeviceId device, uint32_t user) {
 }
 
 std::unique_ptr<Toast> g_toast;  // UI thread only
+// Which toast g_toast holds (UI thread only): an expired toast's deferred reset closes only its own, not a newer one
+// shown before the reset ran (it was erased unseen).
+uint64_t g_toast_generation = 0;
 
 // --- Portal check -------------------------------------------------------------------------------
 
@@ -5740,8 +5743,11 @@ void ShowPortalOverview() {
 
 void ShowToast(std::string text) {
   if (!g_drawer || !g_app_context) return;
-  g_toast = std::make_unique<Toast>(g_drawer, std::move(text), [] {
-    g_app_context->CallInUIThreadDeferred([] { g_toast.reset(); });
+  const uint64_t generation = ++g_toast_generation;
+  g_toast = std::make_unique<Toast>(g_drawer, std::move(text), [generation] {
+    g_app_context->CallInUIThreadDeferred([generation] {
+      if (g_toast_generation == generation) g_toast.reset();
+    });
   });
 }
 
