@@ -449,6 +449,71 @@ void FakeNetworkBarrierAdmitBound() {
   CHECK(w.Count(SE::kBarrierReleased) == 1 && w.Count(SE::kBarrierWaitEnded) == 1);
 }
 
+// Batch 17 review r1 (Opus R10, Astra R4): an admitted client that loads before the others is not waited for again
+// (its bound ends with no event); one that leaves lets the barrier go; an owner replaced while the barrier waits only
+// for it is waited for again under its new connection.
+void FakeNetworkBarrierAdmitPaths() {
+  const auto bound = std::chrono::duration_cast<std::chrono::milliseconds>(kAdmittedLoadWait);
+  {
+    World w(18);
+    CHECK(w.StartServer(Settings()));
+    Client& a = w.Connect(MakeHello("A", true));
+    CHECK(w.RunUntil([&] { return a.session->Connected(); }));
+    const uint32_t g1 = w.server.RequestLevel("levels/zone_a", w.net.Now());
+    CHECK(w.RunUntil([&] { return a.Count(CE::kLevelLoad) == 1; }));
+    Client& quick = w.Connect(MakeHello("Quick"));
+    CHECK(w.RunUntil([&] { return quick.Count(CE::kLevelLoad) == 1; }));
+    CHECK(quick.session->SendLevelLoaded(g1, w.net.Now()));
+    CHECK(w.RunUntil([&] { return w.server.BarrierWaitingFor() == (std::vector<uint16_t>{1}); }));
+    CHECK(a.session->SendLevelLoaded(g1, w.net.Now()));
+    w.server.MarkServerLoaded(g1, w.net.Now());
+    CHECK(w.RunUntil([&] { return w.Count(SE::kBarrierReleased) == 1; }));
+    w.Run(bound + 1000ms);
+    CHECK(w.Count(SE::kBarrierWaitEnded) == 0 && w.Count(SE::kBarrierReleased) == 1);
+  }
+  {
+    World w(19);
+    CHECK(w.StartServer(Settings()));
+    Client& a = w.Connect(MakeHello("A", true));
+    CHECK(w.RunUntil([&] { return a.session->Connected(); }));
+    const uint32_t g1 = w.server.RequestLevel("levels/zone_a", w.net.Now());
+    CHECK(w.RunUntil([&] { return a.Count(CE::kLevelLoad) == 1; }));
+    Client& leaver = w.Connect(MakeHello("Leaver"));
+    CHECK(w.RunUntil([&] { return leaver.Count(CE::kLevelLoad) == 1; }));
+    CHECK(a.session->SendLevelLoaded(g1, w.net.Now()));
+    w.server.MarkServerLoaded(g1, w.net.Now());
+    CHECK(w.RunUntil([&] { return w.server.BarrierWaitingFor() == (std::vector<uint16_t>{2}); }));
+    CHECK(w.server.BarrierOpen());
+    leaver.session->Disconnect(w.net.Now());
+    CHECK(w.RunUntil([&] { return w.Count(SE::kBarrierReleased) == 1; }));
+    CHECK(w.RunUntil([&] { return a.Count(CE::kBarrierGo) == 1; }));
+    w.Run(bound + 1000ms);
+    CHECK(w.Count(SE::kBarrierWaitEnded) == 0 && w.Count(SE::kBarrierReleased) == 1);
+  }
+  {
+    World w(20);
+    CHECK(w.StartServer(Settings()));
+    Client& a = w.Connect(MakeHello("A", true));
+    CHECK(w.RunUntil([&] { return a.session->Connected(); }));
+    const uint32_t g1 = w.server.RequestLevel("levels/zone_a", w.net.Now());
+    CHECK(w.RunUntil([&] { return a.Count(CE::kLevelLoad) == 1; }));
+    Client& b = w.Connect(MakeHello("B"));
+    CHECK(w.RunUntil([&] { return b.Count(CE::kLevelLoad) == 1; }));
+    CHECK(b.session->SendLevelLoaded(g1, w.net.Now()));
+    w.server.MarkServerLoaded(g1, w.net.Now());
+    CHECK(w.RunUntil([&] { return w.server.BarrierWaitingFor() == (std::vector<uint16_t>{1}); }));
+    // The owner's game comes back on a new connection while the barrier waits only for it.
+    Client& a2 = w.Connect(MakeHello("A", true));
+    CHECK(w.RunUntil([&] { return a2.Count(CE::kLevelLoad) == 1; }));
+    CHECK(a2.session->PeerId() == 1 && a2.Last(CE::kConnected)->generation == 0);
+    CHECK(w.server.BarrierOpen() && w.server.BarrierWaitingFor() == (std::vector<uint16_t>{1}));
+    CHECK(w.Count(SE::kBarrierReleased) == 0);
+    CHECK(a2.session->SendLevelLoaded(g1, w.net.Now()));
+    CHECK(w.RunUntil([&] { return w.Count(SE::kBarrierReleased) == 1; }));
+    CHECK(w.RunUntil([&] { return a2.Count(CE::kBarrierGo) == 1 && b.Count(CE::kBarrierGo) == 1; }));
+  }
+}
+
 // 5000 empty datagrams (what a socket delivers for one too long to take, or an error report) from
 // 5000 addresses: one Pump takes exactly kMaxReceivePerPump of them and opens no connection; a
 // real client still gets in afterwards.
@@ -1416,6 +1481,7 @@ int main() {
   FakeNetworkSession();
   FakeNetworkStopAndQuiet();
   FakeNetworkBarrierAdmitBound();
+  FakeNetworkBarrierAdmitPaths();
   FakeNetworkReceiveBudget();
   FakeNetworkHelloFlood();
   FakeNetworkSyntheticHello();

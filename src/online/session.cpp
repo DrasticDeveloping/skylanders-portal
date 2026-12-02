@@ -640,7 +640,9 @@ void ServerSession::DropPeer(Peer& peer, LeaveReason reason, TimePoint now) {
   e.endpoint = peer.endpoint;
   events_.push_back(std::move(e));
   admitted_waits_.erase(id);
-  if (barrier_open_ && waiting_.erase(id)) CheckBarrier(now);
+  // Batch 17 review r1 (Astra R4): an owner replaced (its game came back) is admitted again in the same call and,
+  // while the barrier is open, waited for: no barrier check in between, or the barrier could go without it.
+  if (barrier_open_ && waiting_.erase(id) && reason != LeaveReason::kReplaced) CheckBarrier(now);
   BroadcastPlayerList(now);
 }
 
