@@ -41,6 +41,10 @@ constexpr int kMaxReceivePerPump = 4096;
 // Stage 8: how many HelloCookie answers one Connect follows (a cookie lives 5 to 10 s, so a join
 // that waits the full minute for the owner's let in needs about a dozen).
 constexpr int kMaxCookieRounds = 32;
+// Batch 17 (search 11, Astra F2): how long an open level barrier waits for a client welcomed while it
+// was open (that game loads the level from its title: in the owner's sessions about 45 s from the
+// LevelLoad to the go); past it the barrier no longer waits for it (kBarrierWaitEnded).
+constexpr auto kAdmittedLoadWait = std::chrono::seconds(120);
 
 // Both sessions are driven by their owner: Pump(now) often (every frame, or every couple of
 // milliseconds on a pump thread) receives, answers, resends and times out; nothing runs on a thread
@@ -141,6 +145,9 @@ struct ServerEvent {
                        // "not let in: timed out" on its next Hello)
     kJoinCodeSpent,    // the code's wrong-secret budget is spent: no new joiner until NewJoinSecret
                        // (once per secret)
+    // Batch 17.
+    kBarrierWaitEnded,  // peer_id, generation: a client welcomed while the barrier was open did not
+                        // report the level within kAdmittedLoadWait; the barrier no longer waits for it
   };
   Type type = Type::kPeerJoined;
   uint16_t peer_id = 0;
@@ -189,10 +196,12 @@ struct PeerInfo {
 // The level barrier: RequestLevel(zone) (the server's own call, or the owner's LevelRequest)
 // opens generation G+1 and sends LevelLoad to every client connected at that moment. It releases
 // when the server (MarkServerLoaded) and each of those clients (LevelLoaded) have the level up:
-// BarrierGo(G, tick) goes to every client and kBarrierReleased is reported. A client that joins
-// while it is open learns the level from its Welcome and is not waited for; a client that leaves
-// is no longer waited for. A new request while one is open replaces it (the old one never
-// releases).
+// BarrierGo(G, tick) goes to every client and kBarrierReleased is reported. A client welcomed
+// while it is open (batch 17) gets a Welcome without the level, then its LevelLoad, and is waited
+// for as well, at most kAdmittedLoadWait (then kBarrierWaitEnded, and it is no longer waited for);
+// a client welcomed after the release learns the level from its Welcome and is not waited for; a
+// client that leaves is no longer waited for. A new request while one is open replaces it (the old
+// one never releases).
 //
 // Requests (version 2): a client's WorldRequest goes through the request table (requests.h); its
 // answers go back to the requester on the gameplay lane. A key ready to be evaluated comes out as
@@ -378,6 +387,8 @@ class ServerSession {
   bool barrier_open_ = false;
   bool server_loaded_ = false;
   std::set<uint16_t> waiting_;
+  // Batch 17: the clients welcomed while the barrier was open, and until when it waits for each.
+  std::map<uint16_t, TimePoint> admitted_waits_;
   RequestTable requests_;
   std::unique_ptr<HelloGate> gate_;  // settings_.gate (stage 8)
   bool code_spent_reported_ = false;
