@@ -635,6 +635,31 @@ quit
             "manifest: g: a met_by case with no spec of its own is not a gate case (put its parts in the gate)",
             "manifest: e: met_by is a list of case ids"])
 
+    def test_a_snapshot_rename_refused_for_a_moment_is_tried_again(self) -> None:
+        # 2026-12-02: a snapshot's rename failed once with WinError 5 (a scanner holding a file just copied) and the
+        # same test passed alone right after. The rename is tried again; a refusal that stays still stops the run.
+        real_rename, waits = skytest.os.rename, skytest.SNAPSHOT_RENAME_WAITS
+        refusals = [2]
+
+        def refuse(src, dst, *args, **kw):
+            if ".partial-" in os.fspath(src) and refusals[0] > 0:
+                refusals[0] -= 1
+                raise PermissionError(13, "Access is denied")
+            return real_rename(src, dst, *args, **kw)
+
+        skytest.os.rename, skytest.SNAPSHOT_RENAME_WAITS = refuse, (0, 0, 0)
+        try:
+            snap = skytest.snapshot_build(self.cfg)
+            self.assertEqual(refusals, [0])
+            self.assertTrue((snap / "game.exe").is_file() and (snap / "runtime.dll").is_file())
+            shutil.rmtree(snap)
+            refusals[0] = 10  # more refusals than tries
+            with self.assertRaises(SystemExit):
+                skytest.snapshot_build(self.cfg)
+        finally:
+            skytest.os.rename, skytest.SNAPSHOT_RENAME_WAITS = real_rename, waits
+        self.assertEqual([p.name for p in snap.parent.iterdir() if ".partial-" in p.name], [])
+
     def test_the_snapshot_survives_a_runner_that_put_it_there_first(self) -> None:
         # PS11: each runner copies into its own partial folder; when another runner renamed the same
         # snapshot into place first, the rename fails and that snapshot is used.
