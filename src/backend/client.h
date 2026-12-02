@@ -136,6 +136,11 @@ class Client {
   // (Ack{prefix, manifest_ok, holding, seen} on a change and at least every
   // obligation_report_interval; Sol r3 F9, draft 5); check manifests.
   void Pump(TimePoint now);
+  // Sends what is queued now (Pump's last step) and nothing else: no receive, no apply, no acks or renewals made.
+  // For a game whose own pause stops its pumps while an owned write must reach S at once (Swap Force Online: a
+  // knock-out's `ko` row, written while the game's figure prompt pauses that player's world). A held lane keeps
+  // what waits for it, as in Pump.
+  void FlushOutbound(TimePoint now);
   // Stage 3 (future/online-3.md section 3.2, "Recoverable overflow on a client"): the game's bridge
   // discarded recoverable state messages from S (Delta, Tomb, Through, Manifest, BaselineBegin,
   // BaselineRows, BaselineEnd) because its inbound budget was spent, and its receive reached the

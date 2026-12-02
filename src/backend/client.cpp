@@ -712,6 +712,12 @@ void Client::Pump(TimePoint now) {
   c.Flush();
 }
 
+void Client::FlushOutbound(TimePoint now) {
+  Impl& c = *impl_;
+  c.now = now;
+  c.Flush();
+}
+
 void Client::InboundLost(TimePoint now) {
   Impl& c = *impl_;
   c.now = now;
