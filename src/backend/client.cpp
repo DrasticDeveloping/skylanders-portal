@@ -219,7 +219,11 @@ struct Client::Impl {
       Push(*mismatch);
       mismatch.reset();
     }
-    if (!owned_waiting.empty() && !Held(netplay::Lane::kState)) {  // stage 4
+    SendOwnedWaiting();
+  }
+  // The owned writes a held state lane kept (stage 4), once it goes again.
+  void SendOwnedWaiting() {
+    if (!owned_waiting.empty() && !Held(netplay::Lane::kState)) {
       for (const auto& [kind, record] : owned_waiting) Push(msg::OwnedDelta{record});
       owned_waiting.clear();
     }
@@ -715,7 +719,8 @@ void Client::Pump(TimePoint now) {
 void Client::FlushOutbound(TimePoint now) {
   Impl& c = *impl_;
   c.now = now;
-  if (c.hello) c.SendWaiting();  // an owned write a held state lane kept goes once the lane goes again
+  // Only the owned writes: a waiting Mismatch or request would have the server answer into a paused game.
+  if (c.hello) c.SendOwnedWaiting();
   c.Flush();
 }
 

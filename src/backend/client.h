@@ -136,10 +136,10 @@ class Client {
   // (Ack{prefix, manifest_ok, holding, seen} on a change and at least every
   // obligation_report_interval; Sol r3 F9, draft 5); check manifests.
   void Pump(TimePoint now);
-  // Sends what waits for a lane and what is queued now (Pump's last steps) and nothing else: no receive, no apply,
-  // no acks or renewals made. For a game whose own pause stops its pumps while an owned write must reach the server
-  // at once. A held lane keeps what waits for it, as in Pump: called again while the pause lasts, that goes once the
-  // lane frees.
+  // Sends the owned writes a held state lane kept and what is queued now, nothing else: no receive, no apply, no
+  // acks, renewals, waiting requests or mismatches. For a game whose own pause stops its pumps while an owned write
+  // must reach the server at once. A held lane keeps what waits for it, as in Pump: called again while the pause
+  // lasts, that goes once the lane frees.
   void FlushOutbound(TimePoint now);
   // Stage 3 (future/online-3.md section 3.2, "Recoverable overflow on a client"): the game's bridge
   // discarded recoverable state messages from S (Delta, Tomb, Through, Manifest, BaselineBegin,
