@@ -715,6 +715,7 @@ void Client::Pump(TimePoint now) {
 void Client::FlushOutbound(TimePoint now) {
   Impl& c = *impl_;
   c.now = now;
+  if (c.hello) c.SendWaiting();  // an owned write a held state lane kept goes once the lane goes again
   c.Flush();
 }
 
