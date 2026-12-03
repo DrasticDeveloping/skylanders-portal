@@ -5054,16 +5054,27 @@ std::unique_ptr<PortalMenuDialog> g_menu;
 rex::ui::ImGuiDrawer* g_drawer = nullptr;
 rex::ui::WindowedAppContext* g_app_context = nullptr;
 
-// A short message at the top of the screen, fading out after two seconds.
+// A short message at the top of the screen, fading out after two seconds. A long one (a game's online notice) wraps
+// at 70% of the screen's width and stays longer by its length, up to 8 s: one line was cut at both sides of the
+// screen, and gone before it could be read.
 class Toast final : public rex::ui::ImGuiDialog {
  public:
   Toast(rex::ui::ImGuiDrawer* drawer, std::string text, std::function<void()> on_done)
-      : ImGuiDialog(drawer), text_(std::move(text)), on_done_(std::move(on_done)) {}
+      : ImGuiDialog(drawer), text_(std::move(text)), on_done_(std::move(on_done)) {
+    shown_ = ShownSeconds(text_);
+  }
+
+  // 2.4 s for up to 40 characters (what that reads), then 0.06 s more per character, at most 8 s.
+  static float ShownSeconds(const std::string& text) {
+    constexpr size_t kShort = 40;
+    if (text.size() <= kShort) return 2.4f;
+    return std::min(8.0f, 2.4f + 0.06f * static_cast<float>(text.size() - kShort));
+  }
 
  protected:
   void OnDraw(ImGuiIO& io) override {
     const float t = std::chrono::duration<float>(Clock::now() - start_).count();
-    if (t > 2.4f) {
+    if (t > shown_) {
       if (on_done_) on_done_();
       on_done_ = nullptr;
       return;
@@ -5078,13 +5089,14 @@ class Toast final : public rex::ui::ImGuiDialog {
                      ImGuiWindowFlags_NoFocusOnAppearing);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const int first = dl->VtxBuffer.Size;
-    const ImVec2 ts = TextSize(BoldFont(), S(26), text_);
+    const float wrap = io.DisplaySize.x * 0.7f;
+    const ImVec2 ts = TextSize(BoldFont(), S(26), text_, wrap);
     const ImVec2 a{(io.DisplaySize.x - ts.x) / 2 - S(30), S(60)};
     const ImVec2 b{a.x + ts.x + S(60), a.y + ts.y + S(24)};
     dl->AddRectFilled(a, b, Rgba(16, 22, 60, 230), S(22));
     dl->AddRect(a, b, kGold, S(22), 0, S(3));
-    Label(dl, BoldFont(), S(26), {a.x + S(30), a.y + S(12)}, kWhite, text_);
-    FadeVertices(dl, first, std::min(t / 0.15f, (2.4f - t) / 0.4f));
+    Label(dl, BoldFont(), S(26), {a.x + S(30), a.y + S(12)}, kWhite, text_, wrap);
+    FadeVertices(dl, first, std::min(t / 0.15f, (shown_ - t) / 0.4f));
     ImGui::End();
   }
 
@@ -5092,6 +5104,7 @@ class Toast final : public rex::ui::ImGuiDialog {
   std::string text_;
   std::function<void()> on_done_;
   Clock::time_point start_ = Clock::now();
+  float shown_ = 2.4f;  // seconds (ShownSeconds)
 };
 
 void CloseOverviewIfOpen();  // below, with the overview
