@@ -5064,11 +5064,14 @@ class Toast final : public rex::ui::ImGuiDialog {
     shown_ = ShownSeconds(text_);
   }
 
-  // 2.4 s for up to 40 characters (what that reads), then 0.06 s more per character, at most 8 s.
+  // 2.4 s for up to 40 characters (what that reads), then 0.06 s more per character, at most 8 s. Characters, not
+  // bytes: a UTF-8 continuation byte (10xxxxxx) is not counted.
   static float ShownSeconds(const std::string& text) {
     constexpr size_t kShort = 40;
-    if (text.size() <= kShort) return 2.4f;
-    return std::min(8.0f, 2.4f + 0.06f * static_cast<float>(text.size() - kShort));
+    const size_t chars = static_cast<size_t>(std::count_if(
+        text.begin(), text.end(), [](char c) { return (static_cast<unsigned char>(c) & 0xC0) != 0x80; }));
+    if (chars <= kShort) return 2.4f;
+    return std::min(8.0f, 2.4f + 0.06f * static_cast<float>(chars - kShort));
   }
 
  protected:
