@@ -425,10 +425,10 @@ bool ReadPose(ByteReader& r, PlayerPose& m) {
     if (r.Ok() && !ValidElements(m.figure.elements)) return false;
   }
   if (ok && r.Ok() && r.Remaining() > 0) m.teleports = r.U16();  // stage 4 (absent before: 0)
-  // The trailing blocks (protocol.h): command, view, scale, each at most once and in that order, each exactly its size.
-  // An unknown leading byte as the first block is another version's (skipped with what follows); anywhere later, or a
-  // block out of order or cut, the message is invalid.
-  int stage = 0;  // 1: a command block read, 2: a view block, 3: a scale block
+  // The trailing blocks (protocol.h): command, view, scale, repeat, each at most once and in that order, each exactly
+  // its size. An unknown leading byte as the first block is another version's (skipped with what follows); anywhere
+  // later, or a block out of order or cut, the message is invalid.
+  int stage = 0;  // 1: a command block read, 2: a view block, 3: a scale block, 4: the repeat mark
   bool first = true;
   while (ok && r.Ok() && r.Remaining() > 0) {
     const uint8_t lead = r.U8();
@@ -464,6 +464,9 @@ bool ReadPose(ByteReader& r, PlayerPose& m) {
       m.scale = scale[0];
       m.has_scale = true;
       stage = 3;
+    } else if (lead == kPlayerRepeatTag && stage < 4) {
+      m.repeat = true;  // 2026-12-04: the tag alone (protocol.h kPlayerRepeatTag)
+      stage = 4;
     } else {
       if (first) return ok && r.Ok();  // another version's block: skipped with what follows it
       return false;
@@ -577,6 +580,7 @@ bool Fields(ByteWriter& w, const PlayerPose& m) {
     const std::array<float, 1> scale{m.scale};
     if (!PutFloats(w, scale)) return false;
   }
+  if (m.repeat) w.U8(kPlayerRepeatTag);  // 2026-12-04: the repeat mark, last (protocol.h kPlayerRepeatTag)
   return true;
 }
 bool Fields(ByteWriter& w, const PlayerActionShown& m) {

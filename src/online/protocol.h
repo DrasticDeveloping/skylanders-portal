@@ -422,6 +422,20 @@ constexpr size_t kPlayerViewBytes = 29;  // the tag included
 constexpr uint8_t kPlayerScaleTag = 0x53;
 constexpr size_t kPlayerScaleBytes = 5;  // the tag included
 constexpr float kPlayerScaleMax = 16.0f;
+
+// 2026-12-04 (a paused player's last pose sent again, so a watcher keeps the picture): the repeat mark. A block of one
+// byte, kPlayerRepeatTag, after the scale block (or after any block before it, or after `teleports`): this pose is the
+// sender's last pose sent again while its game is paused, not a new one. It comes last in the same ordered walk:
+// command, view, scale, repeat, each at most once and in that order. A pose without it has repeat false. The protocol
+// version stays 3: that relies on the Hello's build digest, not on the version. ServerSession::HandleHello
+// (session.cpp) refuses a Hello whose build_digest differs from ServerSettings::build_digest (RefuseReason::kDigest,
+// "the server runs another build of the game"); the game fills both with the SHA-256 of its own executable
+// (SwapForceOnline src/online/session/build_digest.h ExeDigest), so only one build's decoder is ever in a session.
+// (Welcome's backend_table_digest is the kind table's and does not cover this message.) An older decoder (before the
+// mark) would read a pose whose mark is its first trailing block as another version's block, skip it and take the
+// pose as a new one; a mark after a command, view or scale block makes the whole pose invalid there (dropped).
+constexpr uint8_t kPlayerRepeatTag = 0x52;
+constexpr size_t kPlayerRepeatBytes = 1;  // the tag alone
 struct PlayerView {
   std::array<float, 3> position{};
   std::array<float, 3> angles{};
@@ -447,6 +461,7 @@ struct PlayerPose {
   PlayerView view;           // read only when has_view
   bool has_scale = false;    // the scale block (above); false: none on the wire (the hero's scale is 1)
   float scale = 1.0f;        // read only when has_scale
+  bool repeat = false;       // the repeat mark (above); false: none on the wire (a new pose)
   bool operator==(const PlayerPose&) const = default;
 };
 
