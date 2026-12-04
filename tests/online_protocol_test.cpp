@@ -1133,6 +1133,89 @@ void Scale() {
   }
 }
 
+// 2026-12-04 (a paused player's last pose sent again): the repeat mark, one tag byte after every other block, at most
+// once; the bytes before it are the pose without it; a pose without it reads repeat false.
+void Repeat() {
+  PlayerPose p;
+  p.pose_sequence = 11;
+  p.generation = 5;
+  p.figure.elements = kElementsKnown;
+  p.teleports = 3;
+  PlayerPose r = p;
+  r.repeat = true;
+  CHECK(RoundTrip(r));
+  PlayerPose all = r;
+  all.has_command = true;
+  all.command.peer_epoch = 4;
+  all.command.magnitude = 1.f;
+  all.command.move = {0.f, 0.f, 1.f};
+  all.has_view = true;
+  all.view.fov = 1.f;
+  all.has_scale = true;
+  all.scale = 0.25f;
+  CHECK(RoundTrip(all));
+  {
+    PlayerPoseShown s;
+    s.peer = 2;
+    s.pose = all;
+    CHECK(RoundTrip(s));
+  }
+  const std::vector<uint8_t> plain = EncodeMessage(p);
+  const std::vector<uint8_t> alone = EncodeMessage(r);
+  REQUIRE_OR_RETURN_VOID(alone.size() == plain.size() + kPlayerRepeatBytes);
+  CHECK(std::equal(plain.begin() + kMessageHeaderSize, plain.end(), alone.begin() + kMessageHeaderSize));
+  CHECK(alone.back() == kPlayerRepeatTag);
+  PlayerPose all_new = all;
+  all_new.repeat = false;
+  const std::vector<uint8_t> with_all = EncodeMessage(all);
+  const std::vector<uint8_t> without = EncodeMessage(all_new);
+  REQUIRE_OR_RETURN_VOID(with_all.size() == without.size() + kPlayerRepeatBytes);
+  CHECK(std::equal(without.begin() + kMessageHeaderSize, without.end(), with_all.begin() + kMessageHeaderSize));
+  CHECK(with_all.back() == kPlayerRepeatTag);
+  const auto sized = [](std::vector<uint8_t> b) {
+    b[2] = uint8_t((b.size() - kMessageHeaderSize) & 0xFF);
+    b[3] = uint8_t((b.size() - kMessageHeaderSize) >> 8);
+    return b;
+  };
+  // Two marks: invalid.
+  {
+    std::vector<uint8_t> two = with_all;
+    two.push_back(kPlayerRepeatTag);
+    CHECK(!DecodeMessages(sized(two)).has_value());
+  }
+  // A mark before the scale block (or before the view block): out of order, invalid.
+  {
+    PlayerPose vs = all_new;
+    vs.has_command = false;
+    const std::vector<uint8_t> view_scale = EncodeMessage(vs);  // ... view, scale
+    std::vector<uint8_t> early(view_scale.begin(), view_scale.end() - long(kPlayerScaleBytes));
+    early.push_back(kPlayerRepeatTag);
+    early.insert(early.end(), view_scale.end() - long(kPlayerScaleBytes), view_scale.end());
+    CHECK(!DecodeMessages(sized(early)).has_value());
+    PlayerPose v_only = vs;
+    v_only.has_scale = false;
+    const std::vector<uint8_t> view_alone = EncodeMessage(v_only);
+    std::vector<uint8_t> before_view(view_alone.begin(), view_alone.begin() + long(plain.size()));
+    before_view.push_back(kPlayerRepeatTag);
+    before_view.insert(before_view.end(), view_alone.begin() + long(plain.size()), view_alone.end());
+    CHECK(!DecodeMessages(sized(before_view)).has_value());
+  }
+  // A byte after the mark: invalid.
+  {
+    std::vector<uint8_t> after = alone;
+    after.push_back(0);
+    CHECK(!DecodeMessages(sized(after)).has_value());
+  }
+  // A pose without it reads repeat false.
+  {
+    auto back = DecodeMessages(without);
+    REQUIRE_OR_RETURN_VOID(back && back->size() == 1);
+    const auto* got = std::get_if<PlayerPose>(&(*back)[0]);
+    REQUIRE_OR_RETURN_VOID(got != nullptr);
+    CHECK(!got->repeat);
+  }
+}
+
 // 2026-11-22 (the owner's spectating): the pose's view block. It follows the command block or stands alone after
 // `teleports`; the bytes before it are the pose without it; exactly its size reads, a cut or longer one is invalid, a
 // byte after a command block that is not its tag is invalid, a float not finite is neither written nor read, and the
@@ -1636,6 +1719,7 @@ int main() {
   Moves();
   View();
   Scale();
+  Repeat();
   Stage5();
   Stage6();
 
