@@ -58,6 +58,7 @@ struct Client::Impl {
   std::span<const KindSpec> table;
   AdapterSet& adapters;
   Limits limits;
+  std::vector<KindId> on_receipt;  // SetFulfilOnReceipt: obligations fulfilled once received
   uint64_t digest;
   Replica replica;
   ObligationHolder holder;
@@ -219,7 +220,11 @@ struct Client::Impl {
       Push(*mismatch);
       mismatch.reset();
     }
-    if (!owned_waiting.empty() && !Held(netplay::Lane::kState)) {  // stage 4
+    SendOwnedWaiting();
+  }
+  // The owned writes a held state lane kept (stage 4), once it goes again.
+  void SendOwnedWaiting() {
+    if (!owned_waiting.empty() && !Held(netplay::Lane::kState)) {
       for (const auto& [kind, record] : owned_waiting) Push(msg::OwnedDelta{record});
       owned_waiting.clear();
     }
@@ -477,7 +482,13 @@ struct Client::Impl {
       ObligationHolder::Entry* e = holder.Find(id);
       if (!e) continue;
       const Obligation& o = e->obligation;
-      if (!replica.Completes(o.scope, o.lsn)) continue;
+      // A kind SetFulfilOnReceipt named is fulfilled once received; every other kind once complete
+      // (the fence's held rows too).
+      const bool receipt =
+          std::find(on_receipt.begin(), on_receipt.end(), o.key.kind) != on_receipt.end();
+      if (receipt ? !replica.Receives(o.scope, o.lsn) : !replica.Completes(o.scope, o.lsn)) {
+        continue;
+      }
       const KindSpec* spec = FindKind(table, o.key.kind);
       const IdentityMap::Lookup look = adapters.Identity().Resolve(o.key.entity);
       bool wait = false;
@@ -712,6 +723,14 @@ void Client::Pump(TimePoint now) {
   c.Flush();
 }
 
+void Client::FlushOutbound(TimePoint now) {
+  Impl& c = *impl_;
+  c.now = now;
+  // Only the owned writes: a waiting Mismatch or request would have the server answer into a paused game.
+  if (c.hello) c.SendOwnedWaiting();
+  c.Flush();
+}
+
 void Client::InboundLost(TimePoint now) {
   Impl& c = *impl_;
   c.now = now;
@@ -737,6 +756,8 @@ ApplyOrigin Client::ApplyingFirstOrigin() const { return impl_->applying_first_o
 void Client::SetWorldStopped(bool stopped, TimePoint now) {
   impl_->replica.SetWorldStopped(stopped, now);
 }
+
+void Client::SetFulfilOnReceipt(std::vector<KindId> kinds) { impl_->on_receipt = std::move(kinds); }
 
 const Replica& Client::State() const { return impl_->replica; }
 const ObligationHolder& Client::Obligations() const { return impl_->holder; }

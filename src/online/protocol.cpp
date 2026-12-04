@@ -15,7 +15,7 @@ using netplay::ByteWriter;
 // contiguous run 1..kLastType; the number-block types after it (stage 1C's OwnerFlags = 50,
 // stage 5's EnemyPoses = 30, stage 8's HelloCookie = 55 and JoinWait = 56) are mapped explicitly
 // (TypeOf, IsKnown).
-static_assert(std::variant_size_v<Message> == 30);
+static_assert(std::variant_size_v<Message> == 31);
 static_assert(std::is_same_v<std::variant_alternative_t<0, Message>, Hello>);
 static_assert(std::is_same_v<std::variant_alternative_t<10, Message>, PlayerList>);
 static_assert(std::is_same_v<std::variant_alternative_t<11, Message>, PlayerPose>);
@@ -31,7 +31,8 @@ static_assert(std::is_same_v<std::variant_alternative_t<26, Message>, OwnerFlags
 static_assert(std::is_same_v<std::variant_alternative_t<27, Message>, EnemyPoses>);
 static_assert(std::is_same_v<std::variant_alternative_t<28, Message>, HelloCookie>);
 static_assert(std::is_same_v<std::variant_alternative_t<29, Message>, JoinWait>);
-constexpr size_t kBlockTypes = 4;  // OwnerFlags, EnemyPoses, HelloCookie, JoinWait
+static_assert(std::is_same_v<std::variant_alternative_t<30, Message>, SaveImage>);
+constexpr size_t kBlockTypes = 5;  // OwnerFlags, EnemyPoses, HelloCookie, JoinWait, SaveImage
 static_assert(kLastType + kBlockTypes == std::variant_size_v<Message>);
 
 bool IsNone(const OwnerToken& token) {
@@ -173,6 +174,7 @@ MessageType TypeOf(const Message& message) {
   if (std::holds_alternative<EnemyPoses>(message)) return MessageType::kEnemyPoses;
   if (std::holds_alternative<HelloCookie>(message)) return MessageType::kHelloCookie;
   if (std::holds_alternative<JoinWait>(message)) return MessageType::kJoinWait;
+  if (std::holds_alternative<SaveImage>(message)) return MessageType::kSaveImage;
   return MessageType(message.index() + 1);
 }
 
@@ -423,24 +425,50 @@ bool ReadPose(ByteReader& r, PlayerPose& m) {
     if (r.Ok() && !ValidElements(m.figure.elements)) return false;
   }
   if (ok && r.Ok() && r.Remaining() > 0) m.teleports = r.U16();  // stage 4 (absent before: 0)
-  if (ok && r.Ok() && r.Remaining() > 0) {
-    // The moves' command block (protocol.h PlayerCommand): another version's is skipped, a cut one is invalid.
-    const uint8_t version = r.U8();
-    if (r.Ok() && version == kPlayerCommandVersion1) {
-      // The first layout (no peer epoch): exactly its size, and read as no command (it names no player).
-      if (r.Remaining() != kPlayerCommandV1Bytes - 1) return false;
-    } else if (r.Ok() && version == kPlayerCommandVersion) {
-      // Exactly its size (the 27 bytes after the version byte): a longer version 2 block is not a version 2 one.
-      if (r.Remaining() != kPlayerCommandBytes - 1) return false;
-      m.command.peer_epoch = r.U32();
-      m.command.held = r.U32();
-      for (uint8_t& p : m.command.presses) p = r.U8();
-      std::array<float, 1> magnitude{};
-      ok = GetFloats(r, magnitude) && GetFloats(r, m.command.move);
-      m.command.magnitude = magnitude[0];
-      m.has_command = ok && r.Ok();
-      if (!m.has_command) return false;
+  // The trailing blocks (protocol.h): command, view, scale, each at most once and in that order, each exactly its size.
+  // An unknown leading byte as the first block is another version's (skipped with what follows); anywhere later, or a
+  // block out of order or cut, the message is invalid.
+  int stage = 0;  // 1: a command block read, 2: a view block, 3: a scale block
+  bool first = true;
+  while (ok && r.Ok() && r.Remaining() > 0) {
+    const uint8_t lead = r.U8();
+    if (!r.Ok()) return false;
+    if ((lead == kPlayerCommandVersion1 || lead == kPlayerCommandVersion) && stage < 1) {
+      if (lead == kPlayerCommandVersion1) {
+        // The first layout (no peer epoch): its size, and read as no command (it names no player).
+        if (r.Remaining() < kPlayerCommandV1Bytes - 1) return false;
+        r.Bytes(kPlayerCommandV1Bytes - 1);
+      } else {
+        if (r.Remaining() < kPlayerCommandBytes - 1) return false;
+        m.command.peer_epoch = r.U32();
+        m.command.held = r.U32();
+        for (uint8_t& p : m.command.presses) p = r.U8();
+        std::array<float, 1> magnitude{};
+        ok = GetFloats(r, magnitude) && GetFloats(r, m.command.move);
+        m.command.magnitude = magnitude[0];
+        m.has_command = ok && r.Ok();
+        if (!m.has_command) return false;
+      }
+      stage = 1;
+    } else if (lead == kPlayerViewTag && stage < 2) {
+      if (r.Remaining() < kPlayerViewBytes - 1) return false;
+      std::array<float, 1> fov{};
+      if (!GetFloats(r, m.view.position) || !GetFloats(r, m.view.angles) || !GetFloats(r, fov) || !r.Ok()) return false;
+      m.view.fov = fov[0];
+      m.has_view = true;
+      stage = 2;
+    } else if (lead == kPlayerScaleTag && stage < 3) {
+      if (r.Remaining() < kPlayerScaleBytes - 1) return false;
+      std::array<float, 1> scale{};
+      if (!GetFloats(r, scale) || !r.Ok() || !(scale[0] > 0.0f) || scale[0] > kPlayerScaleMax) return false;
+      m.scale = scale[0];
+      m.has_scale = true;
+      stage = 3;
+    } else {
+      if (first) return ok && r.Ok();  // another version's block: skipped with what follows it
+      return false;
     }
+    first = false;
   }
   return ok && r.Ok();
 }
@@ -535,6 +563,19 @@ bool Fields(ByteWriter& w, const PlayerPose& m) {
     for (const uint8_t p : m.command.presses) w.U8(p);
     const std::array<float, 1> magnitude{m.command.magnitude};
     if (!PutFloats(w, magnitude) || !PutFloats(w, m.command.move)) return false;
+  }
+  if (m.has_view) {
+    // 2026-11-22: the view block, after the command block (protocol.h PlayerView).
+    w.U8(kPlayerViewTag);
+    const std::array<float, 1> fov{m.view.fov};
+    if (!PutFloats(w, m.view.position) || !PutFloats(w, m.view.angles) || !PutFloats(w, fov)) return false;
+  }
+  if (m.has_scale) {
+    // 2026-11-23: the scale block, last (protocol.h kPlayerScaleTag).
+    if (!std::isfinite(m.scale) || !(m.scale > 0.0f) || m.scale > kPlayerScaleMax) return false;
+    w.U8(kPlayerScaleTag);
+    const std::array<float, 1> scale{m.scale};
+    if (!PutFloats(w, scale)) return false;
   }
   return true;
 }
@@ -667,6 +708,17 @@ bool Fields(ByteWriter& w, const HelloCookie& m) {
 }
 bool Fields(ByteWriter& w, const JoinWait& m) {
   w.U32(m.pending_id);
+  return true;
+}
+bool Fields(ByteWriter& w, const SaveImage& m) {
+  if (!ValidSaveImage(m)) return false;
+  w.U8(m.slot);
+  w.U8(m.kind);
+  w.U8(m.difficulty);
+  w.U32(m.total);
+  w.U32(m.offset);
+  w.Bytes(std::span<const uint8_t>(m.sha256.data(), m.sha256.size()));
+  w.Bytes(std::span<const uint8_t>(m.bytes.data(), m.bytes.size()));
   return true;
 }
 bool Fields(ByteWriter& w, const OwnerFlags& m) {
@@ -1021,6 +1073,21 @@ std::optional<Message> DecodeKnown(MessageType type, std::span<const uint8_t> bo
       result = m;
       break;
     }
+    case MessageType::kSaveImage: {
+      SaveImage m;
+      m.slot = r.U8();
+      m.kind = r.U8();
+      m.difficulty = r.U8();
+      m.total = r.U32();
+      m.offset = r.U32();
+      const auto sha = r.Bytes(m.sha256.size());
+      if (r.Ok()) std::copy(sha.begin(), sha.end(), m.sha256.begin());
+      const auto piece = r.Bytes(r.Remaining());
+      m.bytes.assign(piece.begin(), piece.end());
+      ok = r.Ok() && ValidSaveImage(m);
+      result = std::move(m);
+      break;
+    }
     default:
       return std::nullopt;
   }
@@ -1031,7 +1098,8 @@ std::optional<Message> DecodeKnown(MessageType type, std::span<const uint8_t> bo
 bool IsKnown(uint16_t type) {
   return (type >= 1 && type <= kLastType) || type == uint16_t(MessageType::kOwnerFlags) ||
          type == uint16_t(MessageType::kEnemyPoses) ||
-         type == uint16_t(MessageType::kHelloCookie) || type == uint16_t(MessageType::kJoinWait);
+         type == uint16_t(MessageType::kHelloCookie) || type == uint16_t(MessageType::kJoinWait) ||
+         type == uint16_t(MessageType::kSaveImage);
 }
 
 }  // namespace

@@ -105,6 +105,7 @@ bool ServerSession::Start(std::unique_ptr<netplay::Transport> transport,
   barrier_open_ = false;
   server_loaded_ = false;
   waiting_.clear();
+  admitted_waits_.clear();
   requests_.Reset(0);
   return true;
 }
@@ -120,6 +121,7 @@ void ServerSession::Stop() {
   gate_.reset();
   barrier_open_ = false;
   waiting_.clear();
+  admitted_waits_.clear();
 }
 
 void ServerSession::Pump(TimePoint now) {
@@ -138,6 +140,23 @@ void ServerSession::Pump(TimePoint now) {
       // No valid Hello within the timeout (one that keeps sending other things included).
       if (now - peer->created > kPeerTimeout) peer->state = PeerState::kGone;
     }
+  }
+  // Batch 17: a client welcomed while the barrier was open is waited for at most kAdmittedLoadWait.
+  // CheckBarrier does not touch admitted_waits_ (only Start, Stop, RequestLevel and DropPeer do).
+  for (auto it = admitted_waits_.begin(); it != admitted_waits_.end();) {
+    if (now < it->second) {
+      ++it;
+      continue;
+    }
+    const uint16_t id = it->first;
+    it = admitted_waits_.erase(it);
+    if (!barrier_open_ || !waiting_.erase(id)) continue;
+    ServerEvent e;
+    e.type = ServerEvent::Type::kBarrierWaitEnded;
+    e.peer_id = id;
+    e.generation = generation_;
+    events_.push_back(std::move(e));
+    CheckBarrier(now);
   }
   if (gate_) {
     // Stage 8: pending joiners the owner did not answer in time (their next Hello hears "timed
@@ -516,24 +535,56 @@ void ServerSession::HandleHello(Peer& peer, const Hello& hello, TimePoint now) {
     }
   }
 
+  // Two players with one profile name (both windows of one PC are "User" by default) are told apart on every
+  // screen: a name an admitted peer has already gets " 2", " 3", ... (cut to kMaxNameBytes). The owner's list of
+  // 2026-11-22 (the windows showed the stand-ins "Owner" and "Player").
+  {
+    const auto taken = [&](const std::string& name) {
+      for (const auto& [from, other] : peers_) {
+        if (other.get() != &peer && other->state == PeerState::kWelcomed && other->hello.name == name) return true;
+      }
+      return false;
+    };
+    if (taken(peer.hello.name)) {
+      const std::string first = peer.hello.name;
+      for (int n = 2; n < 100; ++n) {
+        const std::string suffix = " " + std::to_string(n);
+        const std::string name = TruncateUtf8(first, kMaxNameBytes - suffix.size()) + suffix;
+        if (!taken(name)) {
+          peer.hello.name = name;
+          break;
+        }
+      }
+    }
+  }
   peer.state = PeerState::kWelcomed;
   peer.id = id;
   peer.owner = claims_owner;
+  // Batch 17 (search 11, Astra F2): welcomed while the barrier is open, it loads the level as the
+  // clients the barrier opened with do (no level in its Welcome, then the LevelLoad on the same
+  // ordered lane) and is waited for, at most kAdmittedLoadWait; after the release, its Welcome names
+  // the running level (a join into it).
+  const bool barrier_join = barrier_open_;
   Welcome w;
   w.peer_id = id;
   w.session_id = settings_.session_id;
   w.tick_hz = uint16_t(settings_.hz);
   w.server_tick = Tick(now);
-  w.level_generation = generation_;
-  w.level_zone = zone_;
+  w.level_generation = barrier_join ? 0 : generation_;
+  w.level_zone = barrier_join ? std::string() : zone_;
   w.backend_mode = settings_.backend_mode;
   w.backend_table_digest = settings_.backend_table_digest;
   Post(peer, Lane::kGameplay, w, now);
+  if (barrier_join) {
+    waiting_.insert(id);
+    admitted_waits_[id] = now + kAdmittedLoadWait;
+    Post(peer, Lane::kGameplay, LevelLoad{generation_, zone_}, now);
+  }
 
   ServerEvent e;
   e.type = ServerEvent::Type::kPeerJoined;
   e.peer_id = id;
-  e.name = hello.name;
+  e.name = peer.hello.name;  // the name as told apart above
   e.owner = claims_owner;
   e.figure_id = hello.figure_id;
   e.figure_variant = hello.figure_variant;
@@ -588,7 +639,10 @@ void ServerSession::DropPeer(Peer& peer, LeaveReason reason, TimePoint now) {
   e.leave_reason = reason;
   e.endpoint = peer.endpoint;
   events_.push_back(std::move(e));
-  if (barrier_open_ && waiting_.erase(id)) CheckBarrier(now);
+  admitted_waits_.erase(id);
+  // Batch 17 review r1 (Astra R4): an owner replaced (its game came back) is admitted again in the same call and,
+  // while the barrier is open, waited for: no barrier check in between, or the barrier could go without it.
+  if (barrier_open_ && waiting_.erase(id) && reason != LeaveReason::kReplaced) CheckBarrier(now);
   BroadcastPlayerList(now);
 }
 
@@ -601,6 +655,7 @@ uint32_t ServerSession::RequestLevel(std::string_view zone, TimePoint now) {
   barrier_open_ = true;
   server_loaded_ = false;
   waiting_.clear();
+  admitted_waits_.clear();  // every welcomed client is waited for below, as the barrier's own
   // The finals owed for the older generations' keys go first, on the same ordered lane as the
   // LevelLoad below, so a client has them before the new generation starts (invariant 3).
   requests_.OnGenerationChange(generation_);
@@ -751,6 +806,11 @@ bool ServerSession::SendAppliedStep(const AppliedStep& step, TimePoint now) {
     if (peer->state == PeerState::kWelcomed) peer->conn->Send(Lane::kGameplay, bytes, now);
   }
   return true;
+}
+
+bool ServerSession::SendSaveImage(uint16_t peer, const SaveImage& piece, TimePoint now) {
+  Peer* p = FindById(peer);
+  return p && Post(*p, Lane::kState, piece, now);
 }
 
 bool ServerSession::SendLevelEnd(uint16_t peer, const LevelEnd& end, TimePoint now) {
@@ -1134,6 +1194,11 @@ void ClientSession::HandleMessage(const Message& message, Lane lane, TimePoint n
     ClientEvent e;
     e.type = ClientEvent::Type::kLevelEnd;
     e.level_end = *end;
+    events_.push_back(std::move(e));
+  } else if (const auto* image = std::get_if<SaveImage>(&message)) {  // Swap Force Online's instant join
+    ClientEvent e;
+    e.type = ClientEvent::Type::kSaveImage;
+    e.save_image = *image;
     events_.push_back(std::move(e));
   } else if (const auto* reaction = std::get_if<Reaction>(&message)) {
     ClientEvent e;

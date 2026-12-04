@@ -2855,6 +2855,30 @@ def build_hash(cfg: Config, files: list[Path] | None = None) -> str:
     return h.hexdigest()[:12]
 
 
+# A snapshot folder's rename into place is tried again while Windows refuses it with an access error for a moment
+# (WinError 5: a virus scanner or the search indexer still holds a file just copied into the folder). The tool tests
+# of build 1f6e69c49c8d (2026-12-02) failed once that way, and the same test passed alone right after. The seconds
+# waited before each further try (3.8 s in all).
+SNAPSHOT_RENAME_WAITS = (0.1, 0.2, 0.5, 1.0, 2.0)
+
+
+def rename_retrying(src: Path, dst: Path) -> None:
+    """os.rename(src, dst), tried again after each of SNAPSHOT_RENAME_WAITS while it fails with PermissionError and
+    nothing is at `dst` yet (another runner's folder there is the caller's case: it raises at once); the last error, or
+    any other, is raised. One line on stderr at the first refusal."""
+    for i, wait in enumerate((*SNAPSHOT_RENAME_WAITS, None)):
+        try:
+            os.rename(src, dst)
+            return
+        except PermissionError as e:
+            if wait is None or os.path.lexists(dst):
+                raise
+            if i == 0:
+                print(f"skytest: renaming {src.name} into place was refused ({e}); trying again", file=sys.stderr,
+                      flush=True)
+            time.sleep(wait)
+
+
 def snapshot_build(cfg: Config) -> Path:
     """Copy the exe and DLLs into the store once per build, so a rebuild during a run changes
     nothing. Runs never start the build folder's exe."""
@@ -2881,7 +2905,7 @@ def snapshot_build(cfg: Config) -> Path:
             (tmp / build_rel(cfg, f)).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(f, tmp / build_rel(cfg, f))
         try:
-            tmp.rename(snap)
+            rename_retrying(tmp, snap)
         except OSError as e:
             if not snapshot_complete(snap, files, cfg):
                 raise SystemExit(f"could not put the snapshot in place at {snap} ({e}), and no complete one is"
@@ -2950,7 +2974,7 @@ def snapshot_unit(cfg: Config, binary: str) -> Path:
         for f in files:
             shutil.copy2(f, tmp / f.name)
         try:
-            tmp.rename(snap)
+            rename_retrying(tmp, snap)
         except OSError as e:
             if not snapshot_complete(snap, files):
                 raise SpecError(f"could not put the unit snapshot in place at {snap} ({e}), and no complete one"

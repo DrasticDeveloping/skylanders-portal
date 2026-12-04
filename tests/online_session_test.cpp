@@ -208,7 +208,8 @@ void FakeNetworkSession() {
   CHECK(w.RunUntil([&] { return owner.session->Connected(); }));
   Client& b = w.Connect(MakeHello("Bee"));
   CHECK(w.RunUntil([&] { return b.session->Connected(); }));
-  Client& cc = w.Connect(MakeHello("Cee"));
+  // 2026-11-22: a third player with the second one's name is told apart ("Bee 2").
+  Client& cc = w.Connect(MakeHello("Bee"));
   CHECK(w.RunUntil([&] { return cc.session->Connected(); }));
   CHECK(owner.session->PeerId() == 1 && owner.session->IsOwner());
   CHECK(b.session->PeerId() == 2 && !b.session->IsOwner());
@@ -216,7 +217,7 @@ void FakeNetworkSession() {
   CHECK(owner.session->SessionId() == Settings().session_id);
   CHECK(w.Count(SE::kPeerJoined) == 3);
   const ServerEvent* joined = w.Last(SE::kPeerJoined);
-  CHECK(joined && joined->peer_id == 3 && joined->name == "Cee" && !joined->owner &&
+  CHECK(joined && joined->peer_id == 3 && joined->name == "Bee 2" && !joined->owner &&
         joined->figure_variant == 0x1801);
   CHECK(w.server_events[0].owner && w.server_events[0].peer_id == 1);
   const ClientEvent* connected = owner.Last(CE::kConnected);
@@ -230,6 +231,7 @@ void FakeNetworkSession() {
     return true;
   }));
   CHECK(cc.session->Players()[0].name == "Owner" && cc.session->Players()[2].peer_id == 3);
+  CHECK(cc.session->Players()[1].name == "Bee" && cc.session->Players()[2].name == "Bee 2");
 
   // Refusals: another build, another protocol version, a wrong owner token.
   Client& d = w.Connect(MakeHello("Dee", false, 9));
@@ -311,21 +313,26 @@ void FakeNetworkSession() {
   CHECK(w.Last(SE::kPeerLeft)->peer_id == 3);
   CHECK(w.RunUntil([&] { return b.Count(CE::kBarrierGo) == 2; }));
 
-  // A client that joins while barrier 3 is open learns the level from its Welcome and is not
-  // waited for.
+  // A client that joins while barrier 3 is open (batch 17): its Welcome names no level, the open
+  // barrier's LevelLoad follows, and the barrier waits for it too.
   const uint32_t g3 = w.server.RequestLevel("levels/zone_c", w.net.Now());
   Client& g = w.Connect(MakeHello("Gee"));
   CHECK(w.RunUntil([&] { return g.session->Connected(); }));
   CHECK(g.session->PeerId() == 3);  // the lowest free one
-  CHECK(g.Last(CE::kConnected)->generation == g3 && g.Last(CE::kConnected)->zone == "levels/zone_c");
+  CHECK(g.Last(CE::kConnected)->generation == 0 && g.Last(CE::kConnected)->zone.empty());
+  CHECK(w.RunUntil([&] { return g.Count(CE::kLevelLoad) == 1; }));
+  CHECK(g.Last(CE::kLevelLoad)->generation == g3 && g.Last(CE::kLevelLoad)->zone == "levels/zone_c");
   CHECK(g.session->Zone() == "levels/zone_c");
-  CHECK(w.server.BarrierWaitingFor() == (std::vector<uint16_t>{1, 2}));
+  CHECK(w.server.BarrierWaitingFor() == (std::vector<uint16_t>{1, 2, 3}));
   w.server.MarkServerLoaded(g3, w.net.Now());
   owner.session->SendLevelLoaded(g3, w.net.Now());
   b.session->SendLevelLoaded(g3, w.net.Now());
+  w.Run(500ms);
+  CHECK(w.server.BarrierOpen() && w.server.BarrierWaitingFor() == (std::vector<uint16_t>{3}));
+  CHECK(g.session->SendLevelLoaded(g3, w.net.Now()));
   CHECK(w.RunUntil([&] { return w.Count(SE::kBarrierReleased) == 3; }));
   CHECK(w.RunUntil([&] { return g.Count(CE::kBarrierGo) == 1; }));
-  CHECK(g.Count(CE::kLevelLoad) == 0);
+  CHECK(w.Count(SE::kBarrierWaitEnded) == 0);
   // A stale LevelLoaded changes nothing.
   CHECK(g.session->SendLevelLoaded(1, w.net.Now()));
   w.Run(200ms);
@@ -410,6 +417,101 @@ void FakeNetworkStopAndQuiet() {
   CHECK(w.RunUntil([&] { return a.session->State() == ClientState::kDisconnected; }, 1000ms));
   CHECK(a.Last(CE::kDisconnected)->disconnect_reason == DisconnectReason::kBye);
   CHECK(a.Last(CE::kDisconnected)->bye_reason == ByeReason::kEnded);
+}
+
+// Batch 17 (search 11, Astra F2): a client welcomed while a barrier is open is waited for at most
+// kAdmittedLoadWait: past it the barrier goes without it (kBarrierWaitEnded), it gets the go too, and
+// its late LevelLoaded changes nothing.
+void FakeNetworkBarrierAdmitBound() {
+  World w(17);
+  CHECK(w.StartServer(Settings()));
+  Client& a = w.Connect(MakeHello("A", true));
+  CHECK(w.RunUntil([&] { return a.session->Connected(); }));
+  const uint32_t g1 = w.server.RequestLevel("levels/zone_a", w.net.Now());
+  CHECK(w.RunUntil([&] { return a.Count(CE::kLevelLoad) == 1; }));
+  const auto joined = w.net.Now();
+  Client& slow = w.Connect(MakeHello("Slow"));
+  CHECK(w.RunUntil([&] { return slow.Count(CE::kLevelLoad) == 1; }));
+  CHECK(slow.Last(CE::kConnected)->generation == 0);
+  w.server.MarkServerLoaded(g1, w.net.Now());
+  a.session->SendLevelLoaded(g1, w.net.Now());
+  w.Run(1000ms);
+  CHECK(w.server.BarrierOpen() && w.server.BarrierWaitingFor() == (std::vector<uint16_t>{2}));
+  const auto bound = std::chrono::duration_cast<std::chrono::milliseconds>(kAdmittedLoadWait);
+  CHECK(w.RunUntil([&] { return w.Count(SE::kBarrierReleased) == 1; }, bound + 1000ms));
+  CHECK(w.net.Now() - joined >= kAdmittedLoadWait);
+  CHECK(w.Count(SE::kBarrierWaitEnded) == 1);
+  CHECK(w.Last(SE::kBarrierWaitEnded)->peer_id == 2 && w.Last(SE::kBarrierWaitEnded)->generation == g1);
+  CHECK(w.RunUntil([&] { return a.Count(CE::kBarrierGo) == 1 && slow.Count(CE::kBarrierGo) == 1; }));
+  CHECK(slow.session->Connected());
+  CHECK(slow.session->SendLevelLoaded(g1, w.net.Now()));
+  w.Run(200ms);
+  CHECK(w.Count(SE::kBarrierReleased) == 1 && w.Count(SE::kBarrierWaitEnded) == 1);
+}
+
+// Batch 17 review r1 (Opus R10, Astra R4): an admitted client that loads before the others is not waited for again
+// (its bound ends with no event); one that leaves lets the barrier go; an owner replaced while the barrier waits only
+// for it is waited for again under its new connection.
+void FakeNetworkBarrierAdmitPaths() {
+  const auto bound = std::chrono::duration_cast<std::chrono::milliseconds>(kAdmittedLoadWait);
+  {
+    World w(18);
+    CHECK(w.StartServer(Settings()));
+    Client& a = w.Connect(MakeHello("A", true));
+    CHECK(w.RunUntil([&] { return a.session->Connected(); }));
+    const uint32_t g1 = w.server.RequestLevel("levels/zone_a", w.net.Now());
+    CHECK(w.RunUntil([&] { return a.Count(CE::kLevelLoad) == 1; }));
+    Client& quick = w.Connect(MakeHello("Quick"));
+    CHECK(w.RunUntil([&] { return quick.Count(CE::kLevelLoad) == 1; }));
+    CHECK(quick.session->SendLevelLoaded(g1, w.net.Now()));
+    CHECK(w.RunUntil([&] { return w.server.BarrierWaitingFor() == (std::vector<uint16_t>{1}); }));
+    CHECK(a.session->SendLevelLoaded(g1, w.net.Now()));
+    w.server.MarkServerLoaded(g1, w.net.Now());
+    CHECK(w.RunUntil([&] { return w.Count(SE::kBarrierReleased) == 1; }));
+    w.Run(bound + 1000ms);
+    CHECK(w.Count(SE::kBarrierWaitEnded) == 0 && w.Count(SE::kBarrierReleased) == 1);
+  }
+  {
+    World w(19);
+    CHECK(w.StartServer(Settings()));
+    Client& a = w.Connect(MakeHello("A", true));
+    CHECK(w.RunUntil([&] { return a.session->Connected(); }));
+    const uint32_t g1 = w.server.RequestLevel("levels/zone_a", w.net.Now());
+    CHECK(w.RunUntil([&] { return a.Count(CE::kLevelLoad) == 1; }));
+    Client& leaver = w.Connect(MakeHello("Leaver"));
+    CHECK(w.RunUntil([&] { return leaver.Count(CE::kLevelLoad) == 1; }));
+    CHECK(a.session->SendLevelLoaded(g1, w.net.Now()));
+    w.server.MarkServerLoaded(g1, w.net.Now());
+    CHECK(w.RunUntil([&] { return w.server.BarrierWaitingFor() == (std::vector<uint16_t>{2}); }));
+    CHECK(w.server.BarrierOpen());
+    leaver.session->Disconnect(w.net.Now());
+    CHECK(w.RunUntil([&] { return w.Count(SE::kBarrierReleased) == 1; }));
+    CHECK(w.RunUntil([&] { return a.Count(CE::kBarrierGo) == 1; }));
+    w.Run(bound + 1000ms);
+    CHECK(w.Count(SE::kBarrierWaitEnded) == 0 && w.Count(SE::kBarrierReleased) == 1);
+  }
+  {
+    World w(20);
+    CHECK(w.StartServer(Settings()));
+    Client& a = w.Connect(MakeHello("A", true));
+    CHECK(w.RunUntil([&] { return a.session->Connected(); }));
+    const uint32_t g1 = w.server.RequestLevel("levels/zone_a", w.net.Now());
+    CHECK(w.RunUntil([&] { return a.Count(CE::kLevelLoad) == 1; }));
+    Client& b = w.Connect(MakeHello("B"));
+    CHECK(w.RunUntil([&] { return b.Count(CE::kLevelLoad) == 1; }));
+    CHECK(b.session->SendLevelLoaded(g1, w.net.Now()));
+    w.server.MarkServerLoaded(g1, w.net.Now());
+    CHECK(w.RunUntil([&] { return w.server.BarrierWaitingFor() == (std::vector<uint16_t>{1}); }));
+    // The owner's game comes back on a new connection while the barrier waits only for it.
+    Client& a2 = w.Connect(MakeHello("A", true));
+    CHECK(w.RunUntil([&] { return a2.Count(CE::kLevelLoad) == 1; }));
+    CHECK(a2.session->PeerId() == 1 && a2.Last(CE::kConnected)->generation == 0);
+    CHECK(w.server.BarrierOpen() && w.server.BarrierWaitingFor() == (std::vector<uint16_t>{1}));
+    CHECK(w.Count(SE::kBarrierReleased) == 0);
+    CHECK(a2.session->SendLevelLoaded(g1, w.net.Now()));
+    CHECK(w.RunUntil([&] { return w.Count(SE::kBarrierReleased) == 1; }));
+    CHECK(w.RunUntil([&] { return a2.Count(CE::kBarrierGo) == 1 && b.Count(CE::kBarrierGo) == 1; }));
+  }
 }
 
 // 5000 empty datagrams (what a socket delivers for one too long to take, or an error report) from
@@ -1378,6 +1480,8 @@ int main() {
   FakeNetworkGateOff();
   FakeNetworkSession();
   FakeNetworkStopAndQuiet();
+  FakeNetworkBarrierAdmitBound();
+  FakeNetworkBarrierAdmitPaths();
   FakeNetworkReceiveBudget();
   FakeNetworkHelloFlood();
   FakeNetworkSyntheticHello();

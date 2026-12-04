@@ -1059,10 +1059,15 @@ ScopeMask Replica::Staging() const { return impl_->staging ? impl_->staging->sco
 
 void Replica::DropStaging() { impl_->staging.reset(); }
 
-bool Replica::Completes(Scope scope, uint64_t at_lsn) const {
+bool Replica::Receives(Scope scope, uint64_t at_lsn) const {
   const Impl& s = *impl_;
   const ScopeMask m = MaskOf(scope);
-  if ((s.subscribed & m) == 0 || (Staging() & m) != 0 || s.prefix < at_lsn) return false;
+  return (s.subscribed & m) != 0 && (Staging() & m) == 0 && s.prefix >= at_lsn;
+}
+
+bool Replica::Completes(Scope scope, uint64_t at_lsn) const {
+  const Impl& s = *impl_;
+  if (!Receives(scope, at_lsn)) return false;
   for (const RecordKey& key : s.held) {
     if (s.queue.at(key).first_lsn <= at_lsn) return false;
   }

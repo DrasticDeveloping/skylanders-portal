@@ -645,6 +645,43 @@ BACKEND_TEST("OB14", ObligationDoneForAnUnsentId) {
   CHECK(ledger.Ignored() == 2);
 }
 
+// OB15 (Swap Force Online, 2026-12-04: an enemy hit waited 2.2 s behind unrelated rows a repair
+// baseline left unsettled): a kind in Client::SetFulfilOnReceipt is fulfilled once received, though
+// a row the fence holds is at or below its LSN. Negative controls: with the list empty it waits for
+// the fence as before; a kind not listed (the badge here, as a spill or a coin confirmation) waits
+// for the fence either way; a receipt needs the prefix at the obligation's LSN.
+BACKEND_TEST("OB15", ObligationOnReceiptPassesTheFence) {
+  for (const bool listed : {false, true}) {
+    ObRig r;
+    r.Join(1);
+    if (listed) r.C(1).SetFulfilOnReceipt({t::kEvent});
+    const EntityId lever = Ent(1, 3), door = Ent(1, 4), chest = Ent(1, 7), badge = SessionObject(5);
+    r.W(1).Exists(door, r.Now());
+    r.W(1).Exists(chest, r.Now());
+    r.W(1).Exists(badge, r.Now());
+    r.W(1).Exists(lever, r.Now() + 60s);  // its row waits for it: the door's row is held behind it
+    CHECK(r.WaitLevel(1));
+    CHECK(r.S().State().Put(Key(t::kToggle, lever), Val(1), r.Now()) == PutResult::kWritten);
+    CHECK(r.S().State().Put(Key(t::kGate, door), Val(1), r.Now()) == PutResult::kWritten);
+    const uint64_t hit = r.S().Oblige(1, Key(t::kEvent, chest), Val(2));
+    const uint64_t spill = r.S().Oblige(1, Key(kBadge, badge), Val(3));
+    CHECK(hit != 0 && spill != 0);
+    r.Run(1500ms);  // inside the lever's grace (5 s): the door's row is still held
+    const Replica& state = r.C(1).State();
+    CHECK(!state.Completes(Scope::kLevel, state.Prefix()));
+    CHECK(state.Receives(Scope::kLevel, state.Prefix()));
+    CHECK(!state.Receives(Scope::kLevel, state.Prefix() + 1));  // not received yet: it waits
+    CHECK(r.W(1).Fulfilled(hit) == (listed ? 1u : 0u));
+    CHECK(r.W(1).Fulfilled(spill) == 0);
+    // The lever's row goes late at its grace: the fence lets go, and each is fulfilled once.
+    CHECK(r.RunUntil([&] { return r.W(1).Fulfilled(hit) == 1 && r.W(1).Fulfilled(spill) == 1; }, 6s));
+    r.Run(500ms);
+    CHECK(r.W(1).Fulfilled(hit) == 1 && r.W(1).Fulfilled(spill) == 1);
+    CHECK(r.Ended(hit) == ObligationEnd::kCompleted && r.Ended(spill) == ObligationEnd::kCompleted);
+    r.CheckBounds();
+  }
+}
+
 BACKEND_TEST("S2L4b", ObligationGraceStandsStillWhileWorldStopped) {
   // OB5 under a stopped world (S2-L4): the obligation's entity never resolves, but the client's
   // world is stopped for 20 s, four times the 5 s grace: it is still held, not refused. After the

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
@@ -1054,6 +1055,166 @@ void Moves() {
   }
 }
 
+// 2026-11-23 (the crystal entry's shrink): the hero's scale block after the view block, in one ordered walk with the
+// command and view blocks; each exactly its size; the scale finite in (0, 16].
+void Scale() {
+  PlayerPose p;
+  p.pose_sequence = 9;
+  p.generation = 4;
+  p.figure.elements = kElementsKnown;
+  p.teleports = 2;
+  PlayerPose s = p;
+  s.has_scale = true;
+  s.scale = 0.25f;
+  CHECK(RoundTrip(s));
+  PlayerPose cs = s;
+  cs.has_command = true;
+  cs.command.peer_epoch = 3;
+  cs.command.magnitude = 1.f;
+  cs.command.move = {0.f, 1.f, 0.f};
+  CHECK(RoundTrip(cs));
+  PlayerPose vs = s;
+  vs.has_view = true;
+  vs.view.fov = 1.f;
+  CHECK(RoundTrip(vs));
+  PlayerPose all = cs;
+  all.has_view = true;
+  all.view.fov = 1.f;
+  CHECK(RoundTrip(all));
+  const std::vector<uint8_t> plain = EncodeMessage(p);
+  const std::vector<uint8_t> alone = EncodeMessage(s);
+  REQUIRE_OR_RETURN_VOID(alone.size() == plain.size() + kPlayerScaleBytes);
+  CHECK(alone[plain.size()] == kPlayerScaleTag);
+  const auto resized = [](std::vector<uint8_t> b, size_t n) {
+    b.resize(n);
+    b[2] = uint8_t((b.size() - kMessageHeaderSize) & 0xFF);
+    b[3] = uint8_t((b.size() - kMessageHeaderSize) >> 8);
+    return b;
+  };
+  CHECK(!DecodeMessages(resized(alone, alone.size() - 1)).has_value());  // cut
+  CHECK(!DecodeMessages(resized(alone, alone.size() + 1)).has_value());  // a byte more: no block begins with 0
+  // Not written and not read: 0, negative, not finite, past 16.
+  for (const float bad : {0.0f, -1.0f, std::numeric_limits<float>::quiet_NaN(), 17.0f}) {
+    PlayerPose b = s;
+    b.scale = bad;
+    CHECK(EncodeMessage(b).empty());
+    std::vector<uint8_t> bytes = alone;
+    uint32_t bits = 0;
+    std::memcpy(&bits, &bad, 4);
+    for (int i = 0; i < 4; ++i) bytes[bytes.size() - 4 + i] = uint8_t(bits >> (8 * i));
+    CHECK(!DecodeMessages(bytes).has_value());
+  }
+  // Two scale blocks, or a scale block before a view block: invalid.
+  {
+    std::vector<uint8_t> two = alone;
+    two.insert(two.end(), alone.end() - kPlayerScaleBytes, alone.end());
+    two[2] = uint8_t((two.size() - kMessageHeaderSize) & 0xFF);
+    two[3] = uint8_t((two.size() - kMessageHeaderSize) >> 8);
+    CHECK(!DecodeMessages(two).has_value());
+    const std::vector<uint8_t> view_scale = EncodeMessage(vs);
+    PlayerPose v_only = vs;
+    v_only.has_scale = false;
+    const std::vector<uint8_t> view_alone = EncodeMessage(v_only);
+    std::vector<uint8_t> swapped(view_alone.begin(), view_alone.begin() + long(plain.size()));
+    swapped.insert(swapped.end(), alone.end() - kPlayerScaleBytes, alone.end());
+    swapped.insert(swapped.end(), view_alone.begin() + long(plain.size()), view_alone.end());
+    swapped[2] = uint8_t((swapped.size() - kMessageHeaderSize) & 0xFF);
+    swapped[3] = uint8_t((swapped.size() - kMessageHeaderSize) >> 8);
+    CHECK(swapped.size() == view_scale.size());
+    CHECK(!DecodeMessages(swapped).has_value());
+  }
+  // A pose without it reads has_scale false and scale 1.
+  {
+    auto back = DecodeMessages(plain);
+    REQUIRE_OR_RETURN_VOID(back && back->size() == 1);
+    const auto* got = std::get_if<PlayerPose>(&(*back)[0]);
+    REQUIRE_OR_RETURN_VOID(got != nullptr);
+    CHECK(!got->has_scale && got->scale == 1.0f);
+  }
+}
+
+// 2026-11-22 (the owner's spectating): the pose's view block. It follows the command block or stands alone after
+// `teleports`; the bytes before it are the pose without it; exactly its size reads, a cut or longer one is invalid, a
+// byte after a command block that is not its tag is invalid, a float not finite is neither written nor read, and the
+// shown pose carries it.
+void View() {
+  PlayerPose p;
+  p.pose_sequence = 7;
+  p.generation = 3;
+  p.position = {1.f, 2.f, 3.f};
+  p.figure.elements = kElementsKnown;
+  p.teleports = 1;
+  PlayerPose v = p;
+  v.has_view = true;
+  v.view.position = {-41142.f, -15205.f, 2455.f};
+  v.view.angles = {0.1f, -0.35f, 3.1f};
+  v.view.fov = 1.0471976f;
+  CHECK(RoundTrip(v));
+  const std::vector<uint8_t> plain = EncodeMessage(p);
+  const std::vector<uint8_t> alone = EncodeMessage(v);
+  REQUIRE_OR_RETURN_VOID(alone.size() == plain.size() + kPlayerViewBytes);
+  CHECK(std::equal(plain.begin() + kMessageHeaderSize, plain.end(), alone.begin() + kMessageHeaderSize));
+  CHECK(alone[plain.size()] == kPlayerViewTag);
+  PlayerPose both = v;
+  both.has_command = true;
+  both.command.peer_epoch = 9;
+  both.command.held = 0x10;
+  both.command.magnitude = 1.f;
+  both.command.move = {1.f, 0.f, 0.f};
+  CHECK(RoundTrip(both));
+  PlayerPose command_only = both;
+  command_only.has_view = false;
+  const std::vector<uint8_t> with_command = EncodeMessage(command_only);
+  const std::vector<uint8_t> with_both = EncodeMessage(both);
+  REQUIRE_OR_RETURN_VOID(with_both.size() == with_command.size() + kPlayerViewBytes);
+  CHECK(std::equal(with_command.begin() + kMessageHeaderSize, with_command.end(), with_both.begin() + kMessageHeaderSize));
+  const auto resized = [](std::vector<uint8_t> b, size_t n) {
+    b.resize(n);
+    b[2] = uint8_t((b.size() - kMessageHeaderSize) & 0xFF);
+    b[3] = uint8_t((b.size() - kMessageHeaderSize) >> 8);
+    return b;
+  };
+  // Cut by one, or one byte longer: invalid, with or without a command block before it.
+  CHECK(!DecodeMessages(resized(alone, alone.size() - 1)).has_value());
+  CHECK(!DecodeMessages(resized(with_both, with_both.size() - 1)).has_value());
+  {
+    std::vector<uint8_t> longer = resized(alone, alone.size() + 1);
+    CHECK(!DecodeMessages(longer).has_value());
+  }
+  // A command block followed by a byte that is not the view's tag: invalid.
+  {
+    std::vector<uint8_t> b = with_both;
+    b[with_command.size()] = uint8_t(kPlayerViewTag + 1);
+    CHECK(!DecodeMessages(b).has_value());
+  }
+  // A float not finite: not written, and not read.
+  {
+    PlayerPose bad = v;
+    bad.view.fov = std::numeric_limits<float>::infinity();
+    CHECK(EncodeMessage(bad).empty());
+    std::vector<uint8_t> b = alone;
+    const uint32_t nan = 0x7FC00000u;
+    for (int i = 0; i < 4; ++i) b[b.size() - 4 + i] = uint8_t(nan >> (8 * i));
+    CHECK(!DecodeMessages(b).has_value());
+  }
+  // A pose without the block reads has_view false.
+  {
+    auto back = DecodeMessages(with_command);
+    REQUIRE_OR_RETURN_VOID(back && back->size() == 1);
+    const auto* got = std::get_if<PlayerPose>(&(*back)[0]);
+    REQUIRE_OR_RETURN_VOID(got != nullptr);
+    CHECK(!got->has_view && got->has_command);
+  }
+  // The shown pose carries it (the pose ends the message).
+  {
+    PlayerPoseShown s;
+    s.peer = 2;
+    s.peer_epoch = 11;
+    s.pose = both;
+    CHECK(RoundTrip(s));
+  }
+}
+
 // Stage 5 (future/online-5.md sections 3.4, 3.6, D16, D28): the records_enemies bit, the accepted
 // occurrence keys and the attack press outside replay.
 void Stage5() {
@@ -1271,6 +1432,43 @@ int main() {
     CHECK(RoundTrip(JoinWait{3}));
     CHECK((TypeOf(Message{HelloCookie{1}}) == MessageType::kHelloCookie));
     CHECK((TypeOf(Message{JoinWait{}}) == MessageType::kJoinWait));
+    // Swap Force Online's instant join (57): the host's save in pieces, and a new game's notice.
+    SaveImage piece;
+    piece.slot = 1;
+    piece.kind = 0;
+    piece.total = 3000;
+    piece.offset = 2048;
+    for (size_t i = 0; i < piece.sha256.size(); ++i) piece.sha256[i] = uint8_t(i * 7);
+    piece.bytes.assign(952, 0xAB);
+    CHECK(RoundTrip(piece));
+    CHECK((TypeOf(Message{piece}) == MessageType::kSaveImage));
+    const auto wire = EncodeMessage(piece);
+    CHECK(wire.size() == kMessageHeaderSize + 3 + 8 + 32 + 952 && wire[0] == 57 && wire[1] == 0);
+    SaveImage fresh;
+    fresh.slot = 2;
+    fresh.kind = 1;
+    fresh.difficulty = 1;
+    CHECK(RoundTrip(fresh));
+    SaveImage bad = piece;
+    bad.offset = 2049;  // past the whole
+    CHECK(EncodeMessage(bad).empty());
+    bad = piece;
+    bad.bytes.assign(kMaxSaveImageChunk + 1, 1);
+    bad.total = 100000;
+    bad.offset = 0;
+    CHECK(EncodeMessage(bad).empty());
+    bad = fresh;
+    bad.bytes = {1};
+    CHECK(EncodeMessage(bad).empty());
+    bad = piece;
+    bad.kind = 2;
+    CHECK(EncodeMessage(bad).empty());
+    // A piece cut short on the wire is refused.
+    std::vector<uint8_t> short_piece = wire;
+    short_piece.resize(kMessageHeaderSize + 3 + 8 + 20);
+    short_piece[2] = uint8_t((short_piece.size() - kMessageHeaderSize) & 0xFF);
+    short_piece[3] = uint8_t((short_piece.size() - kMessageHeaderSize) >> 8);
+    CHECK(!DecodeMessages(short_piece).has_value());
     // The gate's refusals keep their reasons; 10 and up still read as "other".
     for (uint8_t r = 6; r <= 9; ++r) {
       const std::vector<uint8_t> refuse = {3, 0, 2, 0, r, 0};
@@ -1436,6 +1634,8 @@ int main() {
   OwnerFlagsMessage();
   Stage4();
   Moves();
+  View();
+  Scale();
   Stage5();
   Stage6();
 

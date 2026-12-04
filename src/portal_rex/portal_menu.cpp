@@ -2732,6 +2732,20 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
 
   uint32_t user() const { return user_; }
   bool auto_opened() const { return auto_opened_; }
+
+  // Swap Force Online's review (2026-11-21, S6): the auto-open's re-seat took this player's figures off and this menu
+  // opened meanwhile with nothing to lift (its button, or a new prompt with the portal empty): it holds them as its own
+  // lifted figures, so a cancel puts them back and a pick prefers their slots. True when it took them, or when a pick
+  // of the player's is being placed (that pick stands); false when they are to go back on now (the menu was cancelled
+  // or holds figures of its own; final review N1).
+  bool AdoptLifted(const std::vector<LiftedFigure>& figures) {
+    if ((state_ == State::kWaiting || state_ == State::kDone) && !restore_) return true;
+    if (state_ == State::kWaiting || state_ == State::kDone || !lifted_.empty()) return false;
+    lifted_ = figures;
+    REXLOG_INFO("Portal menu: player {}'s figure taken off for the re-seat is held by the menu ({} part(s))",
+                user_ + 1, figures.size());
+    return true;
+  }
   bool wants_back() const { return wants_back_; }
 
   // hybrid: the player put a figure on the real portal while the menu was open, so that one is
@@ -5040,16 +5054,30 @@ std::unique_ptr<PortalMenuDialog> g_menu;
 rex::ui::ImGuiDrawer* g_drawer = nullptr;
 rex::ui::WindowedAppContext* g_app_context = nullptr;
 
-// A short message at the top of the screen, fading out after two seconds.
+// A short message at the top of the screen, fading out after two seconds. A long one (a game's online notice) wraps
+// at 70% of the screen's width and stays longer by its length, up to 8 s: one line was cut at both sides of the
+// screen, and gone before it could be read.
 class Toast final : public rex::ui::ImGuiDialog {
  public:
   Toast(rex::ui::ImGuiDrawer* drawer, std::string text, std::function<void()> on_done)
-      : ImGuiDialog(drawer), text_(std::move(text)), on_done_(std::move(on_done)) {}
+      : ImGuiDialog(drawer), text_(std::move(text)), on_done_(std::move(on_done)) {
+    shown_ = ShownSeconds(text_);
+  }
+
+  // 2.4 s for up to 40 characters (what that reads), then 0.06 s more per character, at most 8 s. Characters, not
+  // bytes: a UTF-8 continuation byte (10xxxxxx) is not counted.
+  static float ShownSeconds(const std::string& text) {
+    constexpr size_t kShort = 40;
+    const size_t chars = static_cast<size_t>(std::count_if(
+        text.begin(), text.end(), [](char c) { return (static_cast<unsigned char>(c) & 0xC0) != 0x80; }));
+    if (chars <= kShort) return 2.4f;
+    return std::min(8.0f, 2.4f + 0.06f * static_cast<float>(chars - kShort));
+  }
 
  protected:
   void OnDraw(ImGuiIO& io) override {
     const float t = std::chrono::duration<float>(Clock::now() - start_).count();
-    if (t > 2.4f) {
+    if (t > shown_) {
       if (on_done_) on_done_();
       on_done_ = nullptr;
       return;
@@ -5064,13 +5092,14 @@ class Toast final : public rex::ui::ImGuiDialog {
                      ImGuiWindowFlags_NoFocusOnAppearing);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const int first = dl->VtxBuffer.Size;
-    const ImVec2 ts = TextSize(BoldFont(), S(26), text_);
+    const float wrap = io.DisplaySize.x * 0.7f;
+    const ImVec2 ts = TextSize(BoldFont(), S(26), text_, wrap);
     const ImVec2 a{(io.DisplaySize.x - ts.x) / 2 - S(30), S(60)};
     const ImVec2 b{a.x + ts.x + S(60), a.y + ts.y + S(24)};
     dl->AddRectFilled(a, b, Rgba(16, 22, 60, 230), S(22));
     dl->AddRect(a, b, kGold, S(22), 0, S(3));
-    Label(dl, BoldFont(), S(26), {a.x + S(30), a.y + S(12)}, kWhite, text_);
-    FadeVertices(dl, first, std::min(t / 0.15f, (2.4f - t) / 0.4f));
+    Label(dl, BoldFont(), S(26), {a.x + S(30), a.y + S(12)}, kWhite, text_, wrap);
+    FadeVertices(dl, first, std::min(t / 0.15f, (shown_ - t) / 0.4f));
     ImGui::End();
   }
 
@@ -5078,6 +5107,7 @@ class Toast final : public rex::ui::ImGuiDialog {
   std::string text_;
   std::function<void()> on_done_;
   Clock::time_point start_ = Clock::now();
+  float shown_ = 2.4f;  // seconds (ShownSeconds)
 };
 
 void CloseOverviewIfOpen();  // below, with the overview
@@ -5144,6 +5174,9 @@ void QuickSwap(DeviceId device, uint32_t user) {
 }
 
 std::unique_ptr<Toast> g_toast;  // UI thread only
+// Which toast g_toast holds (UI thread only): an expired toast's deferred reset closes only its own, not a newer one
+// shown before the reset ran (it was erased unseen).
+uint64_t g_toast_generation = 0;
 
 // --- Portal check -------------------------------------------------------------------------------
 
@@ -5726,8 +5759,11 @@ void ShowPortalOverview() {
 
 void ShowToast(std::string text) {
   if (!g_drawer || !g_app_context) return;
-  g_toast = std::make_unique<Toast>(g_drawer, std::move(text), [] {
-    g_app_context->CallInUIThreadDeferred([] { g_toast.reset(); });
+  const uint64_t generation = ++g_toast_generation;
+  g_toast = std::make_unique<Toast>(g_drawer, std::move(text), [generation] {
+    g_app_context->CallInUIThreadDeferred([generation] {
+      if (g_toast_generation == generation) g_toast.reset();
+    });
   });
 }
 
@@ -5799,6 +5835,13 @@ bool PlayerHasFreshSkylander(uint32_t user) {
 std::atomic<uint32_t> g_auto_open_generation{0};
 // How long the game must keep asking although the player's Skylander is on the portal.
 constexpr auto kAutoOpenWithFigureDelay = std::chrono::milliseconds(1500);
+// Swap Force Online's audit (2026-11-21): after a two-part figure change the game can go back to its prompt with both
+// halves on (2 of 12 start checks): the menu then lifted them and the player was stuck in it. Before the menu opens,
+// the player's figures are taken off for kReseatOff and put back on once (the game makes fresh toy objects and reads
+// them again); only if the game still asks after that does the menu open. Once per kReseatAgain per player.
+constexpr auto kReseatOff = std::chrono::milliseconds(500);
+constexpr auto kReseatAgain = std::chrono::seconds(10);
+std::array<Clock::time_point, rex::input::kMaxGuestUsers> g_reseat_at{};  // UI thread only
 
 void OpenAutoMenu(uint32_t user) {
   // The player's controller steers it; without one, the keyboard.
@@ -5832,6 +5875,42 @@ void AutoOpenPortalMenu(uint32_t user) {
           if (g_menu || g_auto_open_generation.load() != generation) return;
           if (!REXCVAR_GET(portal_menu_auto_open) || !GetSoftwarePortal()) return;
           REXLOG_INFO("Portal menu: the game still asks player {} although a Skylander is on", user + 1);
+          const auto now = Clock::now();
+          if (g_reseat_at[user] == Clock::time_point{} || now - g_reseat_at[user] >= kReseatAgain) {
+            g_reseat_at[user] = now;
+            std::vector<LiftedFigure> lifted = LiftPlayer(user);
+            if (!lifted.empty()) {
+              REXLOG_INFO("Portal menu: player {}'s figure taken off and put back on once ({} part(s)): the game reads "
+                          "it fresh",
+                          user + 1, lifted.size());
+              std::thread([user, lifted, generation] {
+                std::this_thread::sleep_for(kReseatOff);
+                if (!g_app_context) return;
+                g_app_context->CallInUIThread([user, lifted, generation] {
+                  // Review S6: a menu that opened while they were off takes them instead.
+                  if (g_menu && g_menu->user() == user) {
+                    if (g_menu->AdoptLifted(lifted)) return;
+                    REXLOG_INFO("Portal menu: player {}'s figure put back on after the re-seat (the menu was closing)",
+                                user + 1);
+                  }
+                  RestoreLifted(user, lifted);
+                  // Review S1: the game's prompt is reported once (the watch's edge), so the menu's check runs again:
+                  // if the game still asks after the figure went back on, the menu opens as before.
+                  std::thread([user, generation] {
+                    std::this_thread::sleep_for(kAutoOpenWithFigureDelay);
+                    if (!g_app_context || g_auto_open_generation.load() != generation) return;
+                    g_app_context->CallInUIThread([user, generation] {
+                      if (g_menu || g_auto_open_generation.load() != generation) return;
+                      if (!REXCVAR_GET(portal_menu_auto_open) || !GetSoftwarePortal()) return;
+                      REXLOG_INFO("Portal menu: the game still asks player {} after its figure was put back on", user + 1);
+                      OpenAutoMenu(user);
+                    });
+                  }).detach();
+                });
+              }).detach();
+              return;
+            }
+          }
           OpenAutoMenu(user);
         });
       }).detach();

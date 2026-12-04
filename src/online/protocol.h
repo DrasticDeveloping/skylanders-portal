@@ -111,6 +111,8 @@ enum class MessageType : uint16_t {
   // Stage 8's block (55-59): the Hello gate's stateless answers (design 3.4, D10).
   kHelloCookie = 55,
   kJoinWait = 56,
+  // Swap Force Online's instant join (2026-11-21): the host's save for a joining game.
+  kSaveImage = 57,
 };
 
 enum class RefuseReason : uint8_t {
@@ -402,6 +404,31 @@ struct PlayerCommand {
   bool operator==(const PlayerCommand&) const = default;
 };
 
+// 2026-11-22 (the owner's spectating, the game's decision 37): the sender's rendered view, so another player can
+// watch it. A block after the command block (or after `teleports` when the pose has none): the tag byte
+// kPlayerViewTag, then the eye position (3 f32), three angles in radians (3 f32) and the field of view in radians
+// (f32), all finite: kPlayerViewBytes in all. Only a block of exactly that size reads; a cut or longer one, or any
+// byte after a command block that does not begin a view block, makes the message invalid. A pose without it has
+// has_view false. The protocol version stays 3.
+constexpr uint8_t kPlayerViewTag = 0x56;
+constexpr size_t kPlayerViewBytes = 29;  // the tag included
+
+// 2026-11-23 (the game's crystal entry shrinks its heroes; another player saw them full size): the sender's hero scale,
+// sent only while it is not 1. A block after the view block (or after the command block, or after `teleports`): the tag
+// byte kPlayerScaleTag and the scale (f32, finite, above 0 and at most kPlayerScaleMax): kPlayerScaleBytes in all.
+// The trailing blocks read in one ordered walk: command, view, scale, each at most once and in that order, each exactly
+// its size; an unknown leading byte as the first block is another version's (skipped with what follows), anywhere
+// later it makes the message invalid. A pose without it has has_scale false. The protocol version stays 3.
+constexpr uint8_t kPlayerScaleTag = 0x53;
+constexpr size_t kPlayerScaleBytes = 5;  // the tag included
+constexpr float kPlayerScaleMax = 16.0f;
+struct PlayerView {
+  std::array<float, 3> position{};
+  std::array<float, 3> angles{};
+  float fov = 0;
+  bool operator==(const PlayerView&) const = default;
+};
+
 // Client to server, fast lane, about 20 Hz (tests/thresholds.toml players_hz): the hero's pose.
 // `pose_sequence` counts the peer's poses from 1 (0 is never sent: only a scene skip's request
 // carries pose sequence 0, for "needs no pose"). The server drops a pose not newer than the last one it has from that peer in
@@ -416,6 +443,10 @@ struct PlayerPose {
   uint16_t teleports = 0;  // stage 4: the teleport counter (above)
   bool has_command = false;  // the moves' command block (above); false: none on the wire
   PlayerCommand command;     // read only when has_command
+  bool has_view = false;     // the view block (above); false: none on the wire
+  PlayerView view;           // read only when has_view
+  bool has_scale = false;    // the scale block (above); false: none on the wire (the hero's scale is 1)
+  float scale = 1.0f;        // read only when has_scale
   bool operator==(const PlayerPose&) const = default;
 };
 
@@ -780,15 +811,40 @@ struct JoinWait {
   bool operator==(const JoinWait&) const = default;
 };
 
+// Swap Force Online, 2026-11-21 (the owner: "make players join the hosts save when they select it instantly and
+// automatically"): server to a client, state lane (reliable, in order): one piece of the save the host picked, for a
+// joining game to start from (the game decides what to do with it; the session never reads it). `kind` 0: a continue,
+// the slot's bytes in pieces of at most kMaxSaveImageChunk (`total` the whole's length and `sha256` its hash, the same
+// in every piece; `offset` this piece's place); 1: a new game, no bytes (`difficulty`, 0xFF: none). Wire: slot u8,
+// kind u8, difficulty u8, total u32, offset u32, sha256 32 bytes, then the piece (the rest of the message).
+constexpr size_t kMaxSaveImageChunk = 1024;
+constexpr uint32_t kMaxSaveImageBytes = 256 * 1024;
+struct SaveImage {
+  uint8_t slot = 0;
+  uint8_t kind = 0;
+  uint8_t difficulty = 0xFF;
+  uint32_t total = 0;
+  uint32_t offset = 0;
+  std::array<uint8_t, 32> sha256{};
+  std::vector<uint8_t> bytes;
+  bool operator==(const SaveImage&) const = default;
+};
+// A piece's fields agree with each other (both ends check it).
+inline bool ValidSaveImage(const SaveImage& m) {
+  if (m.kind > 1 || m.total > kMaxSaveImageBytes || m.bytes.size() > kMaxSaveImageChunk) return false;
+  if (m.kind == 1) return m.total == 0 && m.offset == 0 && m.bytes.empty();
+  return m.total != 0 && !m.bytes.empty() && uint64_t(m.offset) + m.bytes.size() <= m.total;
+}
+
 // The variant's order is the type numbering for the contiguous run (Hello = 1 ... AttackPress =
 // 26); the block types after it (OwnerFlags = 50, EnemyPoses = 30, HelloCookie = 55, JoinWait =
-// 56) are mapped by TypeOf.
+// 56, SaveImage = 57) are mapped by TypeOf.
 using Message = std::variant<Hello, Welcome, Refuse, Bye, Ping, Pong, LevelRequest, LevelLoad,
                              LevelLoaded, BarrierGo, PlayerList, PlayerPose, PlayerAction,
                              WorldRequest, WorldDecision, AppliedStep, LevelEnd, Reaction,
                              SessionClosing, SessionClosed, SceneBarrier, BackendFrame,
                              PlayerActionShown, PlayerPoseShown, OccurrenceAccept, AttackPress,
-                             OwnerFlags, EnemyPoses, HelloCookie, JoinWait>;
+                             OwnerFlags, EnemyPoses, HelloCookie, JoinWait, SaveImage>;
 MessageType TypeOf(const Message& message);
 
 // Appends one message to `out`. false (nothing appended) if a string is over its limit or not

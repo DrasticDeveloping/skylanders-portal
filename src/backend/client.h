@@ -5,6 +5,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <vector>
 
 #include "backend/adapter.h"
 #include "backend/base.h"
@@ -136,6 +137,11 @@ class Client {
   // (Ack{prefix, manifest_ok, holding, seen} on a change and at least every
   // obligation_report_interval; Sol r3 F9, draft 5); check manifests.
   void Pump(TimePoint now);
+  // Sends the owned writes a held state lane kept and what is queued now, nothing else: no receive, no apply, no
+  // acks, renewals, waiting requests or mismatches. For a game whose own pause stops its pumps while an owned write
+  // must reach the server at once. A held lane keeps what waits for it, as in Pump: called again while the pause
+  // lasts, that goes once the lane frees.
+  void FlushOutbound(TimePoint now);
   // Stage 3 (future/online-3.md section 3.2, "Recoverable overflow on a client"): the game's bridge
   // discarded recoverable state messages from S (Delta, Tomb, Through, Manifest, BaselineBegin,
   // BaselineRows, BaselineEnd) because its inbound budget was spent, and its receive reached the
@@ -166,6 +172,13 @@ class Client {
   // and the held obligations' waits, OB5) stands still while it is stopped (Replica's
   // SetWorldStopped).
   void SetWorldStopped(bool stopped, TimePoint now);
+  // A client's own option, not part of the wire or the table digest (Swap Force Online,
+  // 2026-12-04: an enemy hit waited 2.2 s behind unrelated rows a repair baseline left unsettled):
+  // the held obligations of these kinds are fulfilled once received (Replica::Receives: subscribed,
+  // not staging, the prefix at the obligation's LSN) instead of once complete (Replica::Completes,
+  // which also waits for every row the fence holds). For a kind whose fulfilment reads none of the
+  // rows the fence holds. Empty (the default): every kind waits for completion.
+  void SetFulfilOnReceipt(std::vector<KindId> kinds);
   // Where the row Applying() names came from at its revision: installed by a baseline's swap, or
   // received as a delta (ApplyOrigin; stage 6, Sol F3). Kept by the replica from receipt or
   // installation through every retry, so it holds also when the adapter call comes pumps after the
