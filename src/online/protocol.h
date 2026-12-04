@@ -427,7 +427,13 @@ constexpr float kPlayerScaleMax = 16.0f;
 // byte, kPlayerRepeatTag, after the scale block (or after any block before it, or after `teleports`): this pose is the
 // sender's last pose sent again while its game is paused, not a new one. It comes last in the same ordered walk:
 // command, view, scale, repeat, each at most once and in that order. A pose without it has repeat false. The protocol
-// version stays 3.
+// version stays 3: that relies on the Hello's build digest, not on the version. ServerSession::HandleHello
+// (session.cpp) refuses a Hello whose build_digest differs from ServerSettings::build_digest (RefuseReason::kDigest,
+// "the server runs another build of the game"); the game fills both with the SHA-256 of its own executable
+// (SwapForceOnline src/online/session/build_digest.h ExeDigest), so only one build's decoder is ever in a session.
+// (Welcome's backend_table_digest is the kind table's and does not cover this message.) An older decoder (before the
+// mark) would read a pose whose mark is its first trailing block as another version's block, skip it and take the
+// pose as a new one; a mark after a command, view or scale block makes the whole pose invalid there (dropped).
 constexpr uint8_t kPlayerRepeatTag = 0x52;
 constexpr size_t kPlayerRepeatBytes = 1;  // the tag alone
 struct PlayerView {
