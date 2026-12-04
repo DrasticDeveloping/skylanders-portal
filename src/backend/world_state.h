@@ -300,6 +300,10 @@ class Replica {
   // entity does not hold a completion; a fenced row held behind an unsettled dependency does, up to
   // the grace.
   bool Completes(Scope scope, uint64_t at_lsn) const;
+  // Receipt alone: the scope is subscribed and not staging, and the prefix is at or past at_lsn
+  // (Completes without the fence). A client fulfils an obligation of a kind listed in
+  // Client::SetFulfilOnReceipt at its receipt (Swap Force Online's enemy_hit, 2026-12-04).
+  bool Receives(Scope scope, uint64_t at_lsn) const;
   // Read only, for a client's lines (SwapForceOnline's coin claim watch: why a decision's completion or an
   // obligation waits): each row the fence holds now, and for each the unsettled, not late rows of the kinds it
   // depends on (directly or through others) whose first change is at or below its LSN: the rows TryRelease waits

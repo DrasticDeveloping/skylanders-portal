@@ -58,6 +58,7 @@ struct Client::Impl {
   std::span<const KindSpec> table;
   AdapterSet& adapters;
   Limits limits;
+  std::vector<KindId> on_receipt;  // SetFulfilOnReceipt: obligations fulfilled once received
   uint64_t digest;
   Replica replica;
   ObligationHolder holder;
@@ -481,7 +482,13 @@ struct Client::Impl {
       ObligationHolder::Entry* e = holder.Find(id);
       if (!e) continue;
       const Obligation& o = e->obligation;
-      if (!replica.Completes(o.scope, o.lsn)) continue;
+      // A kind SetFulfilOnReceipt named is fulfilled once received; every other kind once complete
+      // (the fence's held rows too).
+      const bool receipt =
+          std::find(on_receipt.begin(), on_receipt.end(), o.key.kind) != on_receipt.end();
+      if (receipt ? !replica.Receives(o.scope, o.lsn) : !replica.Completes(o.scope, o.lsn)) {
+        continue;
+      }
       const KindSpec* spec = FindKind(table, o.key.kind);
       const IdentityMap::Lookup look = adapters.Identity().Resolve(o.key.entity);
       bool wait = false;
@@ -749,6 +756,8 @@ ApplyOrigin Client::ApplyingFirstOrigin() const { return impl_->applying_first_o
 void Client::SetWorldStopped(bool stopped, TimePoint now) {
   impl_->replica.SetWorldStopped(stopped, now);
 }
+
+void Client::SetFulfilOnReceipt(std::vector<KindId> kinds) { impl_->on_receipt = std::move(kinds); }
 
 const Replica& Client::State() const { return impl_->replica; }
 const ObligationHolder& Client::Obligations() const { return impl_->holder; }

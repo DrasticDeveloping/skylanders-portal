@@ -5,6 +5,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <vector>
 
 #include "backend/adapter.h"
 #include "backend/base.h"
@@ -171,6 +172,13 @@ class Client {
   // and the held obligations' waits, OB5) stands still while it is stopped (Replica's
   // SetWorldStopped).
   void SetWorldStopped(bool stopped, TimePoint now);
+  // A client's own option, not part of the wire or the table digest (Swap Force Online,
+  // 2026-12-04: an enemy hit waited 2.2 s behind unrelated rows a repair baseline left unsettled):
+  // the held obligations of these kinds are fulfilled once received (Replica::Receives: subscribed,
+  // not staging, the prefix at the obligation's LSN) instead of once complete (Replica::Completes,
+  // which also waits for every row the fence holds). For a kind whose fulfilment reads none of the
+  // rows the fence holds. Empty (the default): every kind waits for completion.
+  void SetFulfilOnReceipt(std::vector<KindId> kinds);
   // Where the row Applying() names came from at its revision: installed by a baseline's swap, or
   // received as a delta (ApplyOrigin; stage 6, Sol F3). Kept by the replica from receipt or
   // installation through every retry, so it holds also when the adapter call comes pumps after the
