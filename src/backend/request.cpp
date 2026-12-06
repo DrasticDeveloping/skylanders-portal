@@ -524,7 +524,7 @@ void RequestTable::DecideHead(Entry& e, TimePoint now) {
     }
   }
   if (const Lease* lease = leases_.Of(e.request.subject); lease && lease->spec.holder != key.peer) {
-    Refuse(e, Reason::kLeased);
+    Refuse(e, Reason::kLeased, 0, lease->spec.holder);  // the holder rides in `revision` (Decision)
     AfterParent(key, now);
     return;
   }
@@ -604,7 +604,8 @@ void RequestTable::TakeVerdict(Entry& e, Verdict v, TimePoint now) {
       // writes nothing (asked first), and a set not written refuses the grant with ApplyAll's
       // mapping (`limit`, `model`, `stale generation`), no lease made.
       if (const Reason busy = leases_.CanGrant(spec); busy != Reason::kNone) {
-        Refuse(e, busy);
+        const Lease* held = busy == Reason::kLeased ? leases_.Of(spec.entity) : nullptr;
+        Refuse(e, busy, 0, held ? held->spec.holder : 0);  // `leased`: the holder rides in `revision` (Decision)
         AfterParent(key, now);
         return;
       }

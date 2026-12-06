@@ -66,7 +66,8 @@ struct Decision {
   uint64_t at_lsn = 0;          // applied: complete when Replica::Completes(scope, at_lsn)
   Scope scope = Scope::kLevel;  // the scope of the writes at_lsn covers (Opus F8)
   uint32_t lease = 0;           // granted
-  uint32_t revision = 0;        // stale basis: the row's current revision
+  uint32_t revision = 0;        // stale basis: the row's current revision; `leased`: the peer whose lease holds the
+                                // subject (0: not said, an S before this), so the refused player is told who
 };
 
 struct Verdict {

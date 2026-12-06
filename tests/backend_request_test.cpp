@@ -595,10 +595,13 @@ BACKEND_TEST("LE2", LeaseBusyRefused) {
   const Request r = t.Make(lanes::OwnerRun(kProp, e), 1, kOther);
   t.Send(r);
   CHECK(t.Final(r.key) && t.Final(r.key)->reason == Reason::kLeased);
-  // And a commit on it from another peer: `leased` too (IL7).
+  // The refusal names the lease's holder (Decision::revision), so the refused player is told who.
+  CHECK(t.Final(r.key) && t.Final(r.key)->revision == key.peer);
+  // And a commit on it from another peer: `leased` too (IL7), naming the holder too.
   const Request c = t.Make(lanes::Commit(kProp, e, Val(1)), 2, kOther);
   t.Send(c);
   CHECK(t.Final(c.key) && t.Final(c.key)->reason == Reason::kLeased);
+  CHECK(t.Final(c.key) && t.Final(c.key)->revision == key.peer);
   CHECK(t.leases.Of(e)->id == lease);
   // Past max_leases_per_peer (4): `limit` (LM7).
   for (uint32_t n = 2; n <= 4; ++n) CHECK(Granted(t, Ent(kGen, n), n).second != 0);
