@@ -134,6 +134,9 @@ class AuthoritySet {
 // EvaluationResult.
 struct EvaluationResult {
   Reason reason = Reason::kNone;
+  // A refusal's reason of the kind; for a pass, carried on the applied decision as the kind's word on it (0: none).
+  // A kind whose pass may still be settled by its rows (Swap Force Online's mover switch at its poll bound) says so
+  // here; consumers that read kind_reason only for Reason::kKind see an ordinary pass.
   uint8_t kind_reason = 0;
   bool retryable = false;
   bool server_final = false;     // S made the refusal final itself (1B item 9); ignored for a pass
@@ -272,7 +275,7 @@ class RequestTable {
   void Send(Entry& e, Outcome outcome, Reason reason, uint8_t kind_reason, bool final,
             bool server_final);
   void SendCached(const Entry& e);
-  void Apply(Entry& e, uint64_t at_lsn, Scope scope);
+  void Apply(Entry& e, uint64_t at_lsn, Scope scope, uint8_t kind_reason = 0);
   void Admit(Entry& e, TimePoint now);
   void Hold(Entry& e, TimePoint now);
   void Retry(Entry& e, Reason reason, uint8_t kind_reason);

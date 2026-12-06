@@ -243,11 +243,12 @@ void RequestTable::SendCached(const Entry& e) {
   Emit(d);
 }
 
-void RequestTable::Apply(Entry& e, uint64_t at_lsn, Scope scope) {
+void RequestTable::Apply(Entry& e, uint64_t at_lsn, Scope scope, uint8_t kind_reason) {
   SetState(e, RequestState::kApplied);
   Decision d;
   d.key = e.request.key;
   d.outcome = Outcome::kApplied;
+  d.kind_reason = kind_reason;  // a pass's word of the kind (EvaluationResult::kind_reason); 0 for every other apply
   d.final = true;
   d.at_lsn = at_lsn;
   d.scope = scope;
@@ -885,7 +886,7 @@ bool RequestTable::SubmitEvaluation(const RequestKey& key, const EvaluationResul
   }
   e->evaluating = false;
   if (result.reason == Reason::kNone) {
-    Apply(*e, state_.Head(), result.scope);
+    Apply(*e, state_.Head(), result.scope, result.kind_reason);
   } else if (result.server_final) {
     ServerFinal(*e, result.reason, result.kind_reason);
   } else {
