@@ -610,6 +610,40 @@ BACKEND_TEST("LE2", LeaseBusyRefused) {
   CHECK(t.Final(fifth) && t.Final(fifth)->reason == Reason::kLimit);
 }
 
+BACKEND_TEST("LE2b", KindLeasedRefusalNamesHolder) {
+  // A kind's own `leased` verdict (a lease the kind found, here under no lease of this table's subject) names the
+  // holder it gives, as the table's own lease check does (LE2): a final refusal carries it in `revision`.
+  TableRig t;
+  const EntityId e = Ent(kGen, 9);
+  constexpr uint16_t kHolder = 7;
+  t.authority.decide = [&](const Request&, const DecideContext&) -> std::optional<Verdict> {
+    Verdict v = Refusal(Reason::kLeased);
+    v.holder = kHolder;
+    return v;
+  };
+  const Request r = t.Make(lanes::OwnerRun(kProp, e), 1, kOther);
+  t.Send(r);
+  CHECK(t.leases.Of(e) == nullptr);
+  CHECK(t.Final(r.key) && t.Final(r.key)->reason == Reason::kLeased);
+  CHECK(t.Final(r.key) && t.Final(r.key)->revision == kHolder);
+  // A verdict that does not say: 0, as before.
+  t.authority.decide = [&](const Request&, const DecideContext&) -> std::optional<Verdict> {
+    return Refusal(Reason::kLeased);
+  };
+  const Request quiet = t.Make(lanes::OwnerRun(kProp, Ent(kGen, 10)), 2, kOther);
+  t.Send(quiet);
+  CHECK(t.Final(quiet.key) && t.Final(quiet.key)->reason == Reason::kLeased && t.Final(quiet.key)->revision == 0);
+  // A holder on another reason is not carried (revision means the row's revision there).
+  t.authority.decide = [&](const Request&, const DecideContext&) -> std::optional<Verdict> {
+    Verdict v = Refusal(Reason::kKind, false, 3);
+    v.holder = kHolder;
+    return v;
+  };
+  const Request other = t.Make(lanes::OwnerRun(kProp, Ent(kGen, 11)), 3, kOther);
+  t.Send(other);
+  CHECK(t.Final(other.key) && t.Final(other.key)->reason == Reason::kKind && t.Final(other.key)->revision == 0);
+}
+
 BACKEND_TEST("LE3", LeaseExpiresWithoutReport) {
   TableRig t;
   const EntityId e = Ent(kGen, 1);

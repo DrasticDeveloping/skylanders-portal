@@ -306,11 +306,12 @@ void RequestTable::ServerFinal(Entry& e, Reason reason, uint8_t kind_reason) {
   Send(e, Outcome::kRefused, reason, kind_reason, true, true);
 }
 
-void RequestTable::RefuseMaybeRetry(Entry& e, Reason reason, uint8_t kind_reason, bool retryable) {
+void RequestTable::RefuseMaybeRetry(Entry& e, Reason reason, uint8_t kind_reason, bool retryable,
+                                    uint32_t revision) {
   if (retryable) {
     Retry(e, reason, kind_reason);
   } else {
-    Refuse(e, reason, kind_reason);
+    Refuse(e, reason, kind_reason, revision);
   }
 }
 
@@ -562,7 +563,9 @@ void RequestTable::TakeVerdict(Entry& e, Verdict v, TimePoint now) {
       return;
     case Verdict::Type::kRefuse:
       e.waiting = false;
-      RefuseMaybeRetry(e, VerdictReason(v), v.kind_reason, v.retryable && Resendable(e.request));
+      // A kind's `leased` verdict names its holder as the table's own lease check does (Verdict::holder).
+      RefuseMaybeRetry(e, VerdictReason(v), v.kind_reason, v.retryable && Resendable(e.request),
+                       VerdictReason(v) == Reason::kLeased ? v.holder : 0);
       AfterParent(key, now);
       return;
     case Verdict::Type::kCommit:
