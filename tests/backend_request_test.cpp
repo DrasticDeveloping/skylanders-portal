@@ -139,6 +139,27 @@ BACKEND_TEST("RM3", ModelServerRun) {
   CHECK(mine && mine->value == Val(1));
 }
 
+// A pass's kind_reason reaches the requester on its applied decision (the wire carries kind_reason for every
+// outcome, lanes.cpp); a pass without one stays 0 (RM3).
+BACKEND_TEST("RM3b", ModelServerRunPassKindReason) {
+  Rig r;
+  const EntityId e = Ready(r);
+  const size_t mark = r.session.ServerEvents().size();
+  const auto key = r.C(1).Send(lanes::ServerRun(kToggle, e), r.Now());
+  REQUIRE_OR_RETURN_VOID(key.has_value());
+  CHECK(r.session.RunUntil(
+      [&] { return FirstServerEvent(r, ServerEvent::Type::kEvaluate, 1, mark).has_value(); }, 1s));
+  CHECK(r.S().State().Put(Key(kToggle, e), Val(1), r.Now()) == PutResult::kWritten);
+  EvaluationResult pass;
+  pass.scope = Scope::kLevel;
+  pass.kind_reason = 7;
+  CHECK(r.S().SubmitEvaluation(*key, pass, r.Now()));
+  CHECK(r.session.RunUntil([&] { return Completed(r.session, 1, *key); }, 2s));
+  const auto fin = FinalFor(r.session, 1, *key);
+  REQUIRE_OR_RETURN_VOID(fin.has_value());
+  CHECK(fin->outcome == Outcome::kApplied && fin->reason == Reason::kNone && fin->kind_reason == 7);
+}
+
 BACKEND_TEST("RM4", ModelServerRunLateResultDropped) {
   TableRig t;
   const EntityId e = Ent(kGen, 1);
