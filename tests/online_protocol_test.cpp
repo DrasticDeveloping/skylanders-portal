@@ -695,6 +695,38 @@ void Version2Scenes() {
     m.skips = 1;
     CHECK(EncodeMessage(m).empty());
   }
+  // kStart's occurrence (the talk the start belongs to): a trailing block, the tag and a u32.
+  {
+    SceneBarrier m{ScenePhase::kStart, 2, Scene(), SceneKind::kConversation};
+    m.skips = 3;
+    const std::vector<uint8_t> plain = EncodeMessage(m);
+    for (uint32_t occ : {0u, 7u, 0xFFFFFFFFu}) {
+      m.occurrence = occ;
+      CHECK(RoundTrip(m));
+      const std::vector<uint8_t> tagged = EncodeMessage(m);
+      CHECK(tagged.size() == plain.size() + 5);
+      CHECK(tagged[plain.size()] == kSceneOccurrenceTag);
+    }
+    // The version before: the 33 bytes without the block read as no occurrence.
+    auto old = DecodeMessages(plain);
+    CHECK(old && old->size() == 1);
+    if (old && old->size() == 1) {
+      const auto* back = std::get_if<SceneBarrier>(&(*old)[0]);
+      CHECK(back && !back->occurrence && back->skips == 3 && back->phase == ScenePhase::kStart);
+    }
+    // Only kStart carries it: any other phase with one does not encode.
+    for (ScenePhase p : {ScenePhase::kOpen, ScenePhase::kAck, ScenePhase::kRelease, ScenePhase::kShare}) {
+      SceneBarrier o{p, 2, Scene(), SceneKind::kConversation};
+      o.occurrence = 5;
+      CHECK(EncodeMessage(o).empty());
+    }
+    {
+      SceneBarrier e{ScenePhase::kEnd, 2, Scene(), SceneKind::kConversation};
+      e.end = SceneEndReason::kNatural;
+      e.occurrence = 5;
+      CHECK(EncodeMessage(e).empty());
+    }
+  }
   // The shared skip's and the hold's phases: their numbers on the wire, and no end reason or skips.
   CHECK(EncodeMessage(SceneBarrier{ScenePhase::kSkip, 2, loaded, SceneKind::kCutscene})[4] == 5);
   CHECK(EncodeMessage(SceneBarrier{ScenePhase::kHold, 2, loaded, SceneKind::kCutscene})[4] == 6);

@@ -690,8 +690,15 @@ struct SceneBarrier {
   // scene_share_rules.h: 0 a scene Play, else a scripted step, a join baseline or a level look state);
   // the session never reads it. Every other phase: 0.
   uint8_t skips = 0;
+  // kStart only, optional: S's occurrence of the talk the start belongs to (the game's own sequence
+  // number for that talk, which the session never reads), so a window holds the start's shot until
+  // that talk plays there and drops it when the talk is given up. On the wire a trailing block, the
+  // tag kSceneOccurrenceTag and a u32; a message without it (the 33 bytes before) reads as none, and a
+  // trailing block with another tag is a later version's and is skipped. Every other phase: none.
+  std::optional<uint32_t> occurrence;
   bool operator==(const SceneBarrier&) const = default;
 };
+inline constexpr uint8_t kSceneOccurrenceTag = 1;
 
 // Version 3 (stage 3 section 3.2; stage 2 section 3.7): one backend frame, either direction, on the
 // lane the backend chose for it (state or gameplay; the fast lane carries none in stage 3). The
