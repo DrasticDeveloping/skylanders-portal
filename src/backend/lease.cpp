@@ -1,5 +1,6 @@
 #include "backend/lease.h"
 
+#include <algorithm>
 #include <iterator>
 
 namespace skylanders::backend {
@@ -38,7 +39,14 @@ std::string_view LeaseEndReasonName(LeaseEndReason why) {
 LeaseTable::LeaseTable(const Limits& limits) : limits_(limits) {}
 
 Reason LeaseTable::CanGrant(const LeaseSpec& spec) const {
-  if (Of(spec.entity) != nullptr) return Reason::kLeased;
+  const size_t seats = spec.seats == 0 ? 1 : spec.seats;
+  size_t taken = 0;
+  for (const auto& [id, l] : leases_) {
+    if (!Live(l) || !(l.spec.entity == spec.entity)) continue;
+    if (l.spec.holder == spec.holder) return Reason::kLeased;  // one seat per holder
+    ++taken;
+  }
+  if (taken >= seats) return Reason::kLeased;
   if (Held(spec.holder) >= limits_.max_leases_per_peer) return Reason::kLimit;
   return Reason::kNone;
 }
@@ -167,6 +175,28 @@ const Lease* LeaseTable::Of(const EntityId& entity) const {
     if (Live(l) && l.spec.entity == entity) return &l;
   }
   return nullptr;
+}
+
+const Lease* LeaseTable::Blocking(const EntityId& entity, uint16_t holder) const {
+  const Lease* oldest = nullptr;
+  size_t taken = 0;
+  size_t seats = 1;
+  for (const auto& [id, l] : leases_) {
+    if (!Live(l) || !(l.spec.entity == entity)) continue;
+    if (l.spec.holder == holder) return nullptr;
+    if (oldest == nullptr) oldest = &l;  // ids grow: the map's first is the oldest
+    ++taken;
+    seats = std::max<size_t>(seats, l.spec.seats);
+  }
+  return taken >= seats ? oldest : nullptr;
+}
+
+size_t LeaseTable::Seated(const EntityId& entity) const {
+  size_t n = 0;
+  for (const auto& [id, l] : leases_) {
+    if (Live(l) && l.spec.entity == entity) ++n;
+  }
+  return n;
 }
 
 const Lease* LeaseTable::Get(uint32_t id) const {

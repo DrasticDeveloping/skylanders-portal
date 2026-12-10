@@ -525,7 +525,9 @@ void RequestTable::DecideHead(Entry& e, TimePoint now) {
       return;
     }
   }
-  if (const Lease* lease = leases_.Of(e.request.subject); lease && lease->spec.holder != key.peer) {
+  // Every seat held by others (one seat: the entity's holder is another peer). A free second seat
+  // (LeaseSpec::seats) goes on to the kind, and CanGrant counts the seats again at the grant.
+  if (const Lease* lease = leases_.Blocking(e.request.subject, key.peer); lease != nullptr) {
     Refuse(e, Reason::kLeased, 0, lease->spec.holder);  // the holder rides in `revision` (Decision)
     AfterParent(key, now);
     return;

@@ -665,6 +665,46 @@ BACKEND_TEST("LE2b", KindLeasedRefusalNamesHolder) {
   CHECK(t.Final(other.key) && t.Final(other.key)->reason == Reason::kKind && t.Final(other.key)->revision == 0);
 }
 
+BACKEND_TEST("LE2c", LeaseSeatsJoined) {
+  // Swap Force Online decision 69: a kind's verdict may give an entity two seats (LeaseSpec::seats): a second peer
+  // is granted its own lease beside the first, a third is refused `leased` naming the oldest holder, and the first
+  // holder never takes the second seat itself. One seat (the default) stays one holder (LE2).
+  TableRig t;
+  const EntityId e = Ent(kGen, 12);
+  constexpr uint16_t kThird = 4;
+  t.authority.decide = [&](const Request& r, const DecideContext&) -> std::optional<Verdict> {
+    Verdict v;
+    v.type = Verdict::Type::kOwnerRun;
+    v.lease = LeaseSpec{r.subject, r.kind, r.key.peer, t.authority.lease_term, 2};
+    return v;
+  };
+  const auto [first, lease1] = Granted(t, e, 1);
+  REQUIRE_OR_RETURN_VOID(lease1 != 0);
+  // The same holder again: `leased` (one seat per holder), the second seat stays free.
+  const auto [again, none] = Granted(t, e, 2);
+  CHECK(none == 0);
+  CHECK(t.Final(again) && t.Final(again)->reason == Reason::kLeased);
+  CHECK(t.leases.Seated(e) == 1);
+  // The request table's early check lets a second peer through to the kind while a seat is free.
+  CHECK(t.leases.Blocking(e, kOther) == nullptr);
+  const auto [second, lease2] = Granted(t, e, 3, kOther);
+  CHECK(lease2 != 0 && lease2 != lease1);
+  CHECK(t.leases.Seated(e) == 2);
+  CHECK(t.leases.Blocking(e, kThird) != nullptr && t.leases.Blocking(e, kThird)->id == lease1);
+  CHECK(t.leases.Blocking(e, kOther) == nullptr);  // a seat holder's own run decides
+  const auto [third, none3] = Granted(t, e, 4, kThird);
+  CHECK(none3 == 0);
+  CHECK(t.Final(third) && t.Final(third)->reason == Reason::kLeased);
+  CHECK(t.Final(third) && t.Final(third)->revision == first.peer);  // the oldest holder is named
+  CHECK(t.leases.Of(e) && t.leases.Of(e)->id == lease1);
+  // The first seat ends (its report): the third peer takes the free seat.
+  t.Report(lease1, {1});
+  CHECK(t.leases.Seated(e) == 1);
+  const auto [fourth, lease4] = Granted(t, e, 5, kThird);
+  CHECK(lease4 != 0);
+  CHECK(t.leases.Seated(e) == 2);
+}
+
 BACKEND_TEST("LE3", LeaseExpiresWithoutReport) {
   TableRig t;
   const EntityId e = Ent(kGen, 1);
