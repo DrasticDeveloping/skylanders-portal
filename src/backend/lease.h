@@ -126,6 +126,10 @@ class LeaseTable {
   void OnClose();
   const Lease* Of(const EntityId& entity) const;  // the live (granted or reported) lease only (the oldest)
   size_t Seated(const EntityId& entity) const;     // live leases on `entity` (its taken seats)
+  // The live lease that keeps `holder` off `entity` before the kind decides (the request table's early `leased`):
+  // the oldest, when every seat its live leases were granted with is taken by others; nullptr when the entity has
+  // no live lease, when `holder` holds one of its seats (its own run decides, as before), or when a seat is free.
+  const Lease* Blocking(const EntityId& entity, uint16_t holder) const;
   const Lease* Get(uint32_t id) const;            // live or tomb
   bool PollEnd(LeaseEndEvent& out);
   size_t Held(uint16_t peer) const;  // live leases only (tombs count toward no cap)

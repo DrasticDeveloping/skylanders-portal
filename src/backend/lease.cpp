@@ -1,5 +1,6 @@
 #include "backend/lease.h"
 
+#include <algorithm>
 #include <iterator>
 
 namespace skylanders::backend {
@@ -174,6 +175,20 @@ const Lease* LeaseTable::Of(const EntityId& entity) const {
     if (Live(l) && l.spec.entity == entity) return &l;
   }
   return nullptr;
+}
+
+const Lease* LeaseTable::Blocking(const EntityId& entity, uint16_t holder) const {
+  const Lease* oldest = nullptr;
+  size_t taken = 0;
+  size_t seats = 1;
+  for (const auto& [id, l] : leases_) {
+    if (!Live(l) || !(l.spec.entity == entity)) continue;
+    if (l.spec.holder == holder) return nullptr;
+    if (oldest == nullptr) oldest = &l;  // ids grow: the map's first is the oldest
+    ++taken;
+    seats = std::max<size_t>(seats, l.spec.seats);
+  }
+  return taken >= seats ? oldest : nullptr;
 }
 
 size_t LeaseTable::Seated(const EntityId& entity) const {

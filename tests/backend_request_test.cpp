@@ -685,9 +685,13 @@ BACKEND_TEST("LE2c", LeaseSeatsJoined) {
   CHECK(none == 0);
   CHECK(t.Final(again) && t.Final(again)->reason == Reason::kLeased);
   CHECK(t.leases.Seated(e) == 1);
+  // The request table's early check lets a second peer through to the kind while a seat is free.
+  CHECK(t.leases.Blocking(e, kOther) == nullptr);
   const auto [second, lease2] = Granted(t, e, 3, kOther);
   CHECK(lease2 != 0 && lease2 != lease1);
   CHECK(t.leases.Seated(e) == 2);
+  CHECK(t.leases.Blocking(e, kThird) != nullptr && t.leases.Blocking(e, kThird)->id == lease1);
+  CHECK(t.leases.Blocking(e, kOther) == nullptr);  // a seat holder's own run decides
   const auto [third, none3] = Granted(t, e, 4, kThird);
   CHECK(none3 == 0);
   CHECK(t.Final(third) && t.Final(third)->reason == Reason::kLeased);
