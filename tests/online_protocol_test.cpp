@@ -1279,6 +1279,130 @@ void Ride() {
   }
 }
 
+// 2026-12-10 (decision 72, a turret game's other reticles): the turret aim block after the ride block and before the
+// repeat mark; exactly its size; its state 1 or 2; its ref a world ref; its floats finite; a pose without it reads
+// has_turret_aim false.
+void TurretAim() {
+  PlayerPose p;
+  p.pose_sequence = 13;
+  p.generation = 7;
+  p.figure.elements = kElementsKnown;
+  PlayerPose a = p;
+  a.has_turret_aim = true;
+  a.turret_aim.state = PlayerTurretState::kIdle;
+  a.turret_aim.turret = WorldRef(7, 3216, 0x0BADF00Du, 0x12345678u);
+  a.turret_aim.aim = {1250.0f, -80.5f, 300.0f};
+  a.turret_aim.target = {1250.0f, -80.5f, 300.0f};
+  CHECK(RoundTrip(a));
+  PlayerPose locked = a;
+  locked.turret_aim.state = PlayerTurretState::kLock;
+  locked.turret_aim.target = {900.0f, 10.0f, 120.0f};
+  CHECK(RoundTrip(locked));
+  // With every other block (the ride block before it) and the repeat mark after it.
+  PlayerPose all = locked;
+  all.has_command = true;
+  all.command.peer_epoch = 4;
+  all.command.magnitude = 1.f;
+  all.command.move = {0.f, 0.f, 1.f};
+  all.has_view = true;
+  all.view.fov = 1.f;
+  all.has_scale = true;
+  all.scale = 0.5f;
+  all.has_ride = true;
+  all.ride.kind = PlayerRideKind::kPiece;
+  all.ride.piece = WorldRef(7, 3300, 0x1u, 0x2u);
+  all.ride.local = {1.f, 2.f, 3.f};
+  all.repeat = true;
+  CHECK(RoundTrip(all));
+  {
+    PlayerPoseShown s;
+    s.peer = 2;
+    s.pose = all;
+    CHECK(RoundTrip(s));
+  }
+  const std::vector<uint8_t> plain = EncodeMessage(p);
+  const std::vector<uint8_t> alone = EncodeMessage(a);
+  REQUIRE_OR_RETURN_VOID(alone.size() == plain.size() + kPlayerTurretAimBytes);
+  CHECK(std::equal(plain.begin() + kMessageHeaderSize, plain.end(), alone.begin() + kMessageHeaderSize));
+  CHECK(alone[plain.size()] == kPlayerTurretAimTag);
+  const auto sized = [](std::vector<uint8_t> b) {
+    b[2] = uint8_t((b.size() - kMessageHeaderSize) & 0xFF);
+    b[3] = uint8_t((b.size() - kMessageHeaderSize) >> 8);
+    return b;
+  };
+  // Cut, or a byte more: invalid.
+  {
+    std::vector<uint8_t> cut = alone;
+    cut.pop_back();
+    CHECK(!DecodeMessages(sized(cut)).has_value());
+    std::vector<uint8_t> more = alone;
+    more.push_back(0);
+    CHECK(!DecodeMessages(sized(more)).has_value());
+  }
+  // An unknown state (0 is the game's hidden, never sent), a ref that is not a world ref, a float not finite: not
+  // written, and not read.
+  {
+    PlayerPose bad = a;
+    bad.turret_aim.state = PlayerTurretState(0);
+    CHECK(EncodeMessage(bad).empty());
+    bad.turret_aim.state = PlayerTurretState(3);
+    CHECK(EncodeMessage(bad).empty());
+    std::vector<uint8_t> b = alone;
+    b[plain.size() + 1] = 3;
+    CHECK(!DecodeMessages(b).has_value());
+    b[plain.size() + 1] = 0;
+    CHECK(!DecodeMessages(b).has_value());
+  }
+  {
+    PlayerPose bad = a;
+    bad.turret_aim.turret = SelfRef(7);
+    CHECK(EncodeMessage(bad).empty());
+    std::vector<uint8_t> b = alone;
+    b[plain.size() + 2] = uint8_t(RefKind::kSelf);
+    CHECK(!DecodeMessages(b).has_value());
+  }
+  {
+    PlayerPose bad = a;
+    bad.turret_aim.aim[2] = std::numeric_limits<float>::infinity();
+    CHECK(EncodeMessage(bad).empty());
+    bad = a;
+    bad.turret_aim.target[0] = std::numeric_limits<float>::quiet_NaN();
+    CHECK(EncodeMessage(bad).empty());
+    std::vector<uint8_t> b = alone;
+    const uint32_t nan = 0x7FC00000u;
+    for (int i = 0; i < 4; ++i) b[b.size() - 4 + i] = uint8_t(nan >> (8 * i));
+    CHECK(!DecodeMessages(b).has_value());
+  }
+  // Two aim blocks, an aim block after the repeat mark, or before the ride block: invalid.
+  {
+    std::vector<uint8_t> two = alone;
+    two.insert(two.end(), alone.end() - long(kPlayerTurretAimBytes), alone.end());
+    CHECK(!DecodeMessages(sized(two)).has_value());
+    PlayerPose rp = p;
+    rp.repeat = true;
+    std::vector<uint8_t> late = EncodeMessage(rp);
+    late.insert(late.end(), alone.end() - long(kPlayerTurretAimBytes), alone.end());
+    CHECK(!DecodeMessages(sized(late)).has_value());
+    PlayerPose ride = p;
+    ride.has_ride = true;
+    ride.ride.kind = PlayerRideKind::kPiece;
+    ride.ride.piece = WorldRef(7, 3300, 0x1u, 0x2u);
+    const std::vector<uint8_t> ride_only = EncodeMessage(ride);
+    std::vector<uint8_t> early(ride_only.begin(), ride_only.end() - long(kPlayerRideBytes));
+    early.insert(early.end(), alone.end() - long(kPlayerTurretAimBytes), alone.end());
+    early.insert(early.end(), ride_only.end() - long(kPlayerRideBytes), ride_only.end());
+    CHECK(!DecodeMessages(sized(early)).has_value());
+  }
+  // A pose without it reads has_turret_aim false.
+  {
+    auto back = DecodeMessages(plain);
+    REQUIRE_OR_RETURN_VOID(back && back->size() == 1);
+    const auto* got = std::get_if<PlayerPose>(&(*back)[0]);
+    REQUIRE_OR_RETURN_VOID(got != nullptr);
+    CHECK(!got->has_turret_aim);
+  }
+}
+
 // 2026-12-04 (a paused player's last pose sent again): the repeat mark, one tag byte after every other block, at most
 // once; the bytes before it are the pose without it; a pose without it reads repeat false.
 void Repeat() {
@@ -1866,6 +1990,7 @@ int main() {
   View();
   Scale();
   Ride();
+  TurretAim();
   Repeat();
   Stage5();
   Stage6();

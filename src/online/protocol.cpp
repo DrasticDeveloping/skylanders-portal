@@ -272,6 +272,11 @@ bool ValidRideKind(uint8_t kind) {
   return kind == uint8_t(PlayerRideKind::kPiece) || kind == uint8_t(PlayerRideKind::kLaunchPath);
 }
 
+// 2026-12-10: a turret aim block's state (protocol.h PlayerTurretState).
+bool ValidTurretState(uint8_t state) {
+  return state == uint8_t(PlayerTurretState::kIdle) || state == uint8_t(PlayerTurretState::kLock);
+}
+
 // kind u8, generation u32, mid u32, name hash u32, class hash u32: 17 bytes.
 bool PutRef(ByteWriter& w, const EntityRef& ref) {
   if (!ValidRefKind(uint8_t(ref.kind)) || !RefFieldsUsed(ref)) return false;
@@ -431,10 +436,10 @@ bool ReadPose(ByteReader& r, PlayerPose& m) {
     if (r.Ok() && !ValidElements(m.figure.elements)) return false;
   }
   if (ok && r.Ok() && r.Remaining() > 0) m.teleports = r.U16();  // stage 4 (absent before: 0)
-  // The trailing blocks (protocol.h): command, view, scale, ride, repeat, each at most once and in that order, each
-  // exactly its size. An unknown leading byte as the first block is another version's (skipped with what follows);
-  // anywhere later, or a block out of order or cut, the message is invalid.
-  int stage = 0;  // 1: a command block read, 2: a view block, 3: a scale block, 4: a ride block, 5: the repeat mark
+  // The trailing blocks (protocol.h): command, view, scale, ride, turret aim, repeat, each at most once and in that
+  // order, each exactly its size. An unknown leading byte as the first block is another version's (skipped with what
+  // follows); anywhere later, or a block out of order or cut, the message is invalid.
+  int stage = 0;  // 1: command, 2: view, 3: scale, 4: ride, 5: turret aim, 6: the repeat mark
   bool first = true;
   while (ok && r.Ok() && r.Remaining() > 0) {
     const uint8_t lead = r.U8();
@@ -479,9 +484,21 @@ bool ReadPose(ByteReader& r, PlayerPose& m) {
       m.ride.kind = PlayerRideKind(kind);
       m.has_ride = true;
       stage = 4;
-    } else if (lead == kPlayerRepeatTag && stage < 5) {
-      m.repeat = true;  // 2026-12-04: the tag alone (protocol.h kPlayerRepeatTag)
+    } else if (lead == kPlayerTurretAimTag && stage < 5) {
+      // 2026-12-10: the turret aim block (protocol.h kPlayerTurretAimTag).
+      if (r.Remaining() < kPlayerTurretAimBytes - 1) return false;
+      const uint8_t state = r.U8();
+      if (!GetRef(r, m.turret_aim.turret) || !GetFloats(r, m.turret_aim.aim) || !GetFloats(r, m.turret_aim.target) ||
+          !r.Ok()) {
+        return false;
+      }
+      if (!ValidTurretState(state) || m.turret_aim.turret.kind != RefKind::kWorld) return false;
+      m.turret_aim.state = PlayerTurretState(state);
+      m.has_turret_aim = true;
       stage = 5;
+    } else if (lead == kPlayerRepeatTag && stage < 6) {
+      m.repeat = true;  // 2026-12-04: the tag alone (protocol.h kPlayerRepeatTag)
+      stage = 6;
     } else {
       if (first) return ok && r.Ok();  // another version's block: skipped with what follows it
       return false;
@@ -601,6 +618,15 @@ bool Fields(ByteWriter& w, const PlayerPose& m) {
     w.U8(kPlayerRideTag);
     w.U8(uint8_t(m.ride.kind));
     if (!PutRef(w, m.ride.piece) || !PutFloats(w, m.ride.local)) return false;
+  }
+  if (m.has_turret_aim) {
+    // 2026-12-10: the turret aim block, after the ride block (protocol.h kPlayerTurretAimTag).
+    if (!ValidTurretState(uint8_t(m.turret_aim.state)) || m.turret_aim.turret.kind != RefKind::kWorld) return false;
+    w.U8(kPlayerTurretAimTag);
+    w.U8(uint8_t(m.turret_aim.state));
+    if (!PutRef(w, m.turret_aim.turret) || !PutFloats(w, m.turret_aim.aim) || !PutFloats(w, m.turret_aim.target)) {
+      return false;
+    }
   }
   if (m.repeat) w.U8(kPlayerRepeatTag);  // 2026-12-04: the repeat mark, last (protocol.h kPlayerRepeatTag)
   return true;

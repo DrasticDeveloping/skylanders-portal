@@ -457,6 +457,30 @@ struct PlayerRide {
   std::array<float, 3> local{};  // kPiece: the hero's place in the piece's frame (its yaw undone)
   bool operator==(const PlayerRide&) const = default;
 };
+
+// 2026-12-10 (the owner's decision 72, fg1's caravan sled: "Show the other's reticle"): where the sender aims in its own
+// turret game. Each window runs a one-player turret game for its own player; another window draws this player's
+// reticle in its own game's second reticle slot. A block after the ride block and before the repeat mark (the ordered
+// walk: command, view, scale, ride, turret aim, repeat, each at most once and in that order): the tag byte
+// kPlayerTurretAimTag, the reticle's state (u8, PlayerTurretState: the game's ETurretState, idle or locked), the turret's
+// world ref (17 bytes, a kWorld ref: the entity with the turret game) and two places in the turret's own frame (its yaw
+// undone), 3 f32 each, finite: where the reticle aims and where its target reticle sits (a locked target's centre, or
+// the aim again): kPlayerTurretAimBytes in all. Another state, a ref that is not kWorld, a cut block or a float not
+// finite makes the message invalid. A pose without it has has_turret_aim false (the sender's reticle is not shown). The
+// protocol version stays 3 (one build's decoder in a session: the Hello's build digest, as for the repeat mark).
+constexpr uint8_t kPlayerTurretAimTag = 0x54;
+constexpr size_t kPlayerTurretAimBytes = 43;  // the tag included
+enum class PlayerTurretState : uint8_t {
+  kIdle = 1,  // eTS_Idle: aiming, no target under the reticle
+  kLock = 2,  // eTS_Lock: a target locked
+};
+struct PlayerTurretAim {
+  PlayerTurretState state = PlayerTurretState::kIdle;
+  EntityRef turret;               // a kWorld ref
+  std::array<float, 3> aim{};     // the aim point in the turret's frame
+  std::array<float, 3> target{};  // the target reticle's point in the turret's frame
+  bool operator==(const PlayerTurretAim&) const = default;
+};
 struct PlayerView {
   std::array<float, 3> position{};
   std::array<float, 3> angles{};
@@ -484,6 +508,8 @@ struct PlayerPose {
   float scale = 1.0f;        // read only when has_scale
   bool has_ride = false;     // the ride block (above); false: none on the wire (the hero rides nothing shared)
   PlayerRide ride;           // read only when has_ride
+  bool has_turret_aim = false;  // the turret aim block (above); false: none on the wire (no turret game shown)
+  PlayerTurretAim turret_aim;   // read only when has_turret_aim
   bool repeat = false;       // the repeat mark (above); false: none on the wire (a new pose)
   bool operator==(const PlayerPose&) const = default;
 };
