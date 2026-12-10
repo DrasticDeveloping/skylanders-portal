@@ -481,6 +481,44 @@ struct PlayerTurretAim {
   std::array<float, 3> target{};  // the target reticle's point in the turret's frame
   bool operator==(const PlayerTurretAim&) const = default;
 };
+
+// 2026-12-10 (fg1's caravan sled, the owner's KNOWN BROKEN of build 98d1d64d8cc1: "the other player's turret barrel and
+// shots are not drawn"): the shots the sender's own turret game fired. A block right after the turret aim block (and
+// only with it: the turret is the aim block's) and before the microgame block and the repeat mark (the ordered walk:
+// command, view, scale, ride, turret aim, turret fire, microgame, repeat, each at most once and in that order): the tag
+// byte kPlayerTurretFireTag, the count of shots its game fired at that turret (u8, counted on, 255 then 0: a receiver
+// takes the difference from the count it saw last, so a lost pose loses no shot and a pose sent again adds none) and
+// the place the newest shot aimed at in the turret's own frame (3 f32, finite): kPlayerTurretFireBytes in all. A cut
+// block, a float not finite, or the block without the turret aim block before it makes the message invalid. A pose
+// without it has has_turret_fire false. The protocol version stays 3 (one build's decoder in a session: the Hello's
+// build digest, as for the repeat mark).
+constexpr uint8_t kPlayerTurretFireTag = 0x46;
+constexpr size_t kPlayerTurretFireBytes = 14;  // the tag included
+struct PlayerTurretFire {
+  uint8_t shots = 0;                 // shots fired at the aim block's turret, counted on (wraps at 256)
+  std::array<float, 3> aimed{};      // the newest shot's aimed place in the turret's frame
+  bool operator==(const PlayerTurretFire&) const = default;
+};
+
+// 2026-12-10 (the owner's KNOWN BROKEN of build 98d1d64d8cc1: a giant chest showed no jiggle or rise on the other
+// window while its opener mashed, and did not turn; gift boxes vanished there with no open effect): the button-mash
+// microgame (Scripts.MicrogameComponent) the sender's player plays on an entity. A block after the turret fire block
+// (or any block before it) and before the repeat mark: the tag byte kPlayerMicrogameTag, the microgame's state (u8, the
+// game's MicrogameComponent.State: Intro 0, Active 1, Failed 2, FailedWaiting 3, Success 4, SuccessWaiting 5, Resetting
+// 6), its progress in that state (u16, 0 to 65535 for the game's StateProgress 0 to 1), the entity's world ref (17
+// bytes, a kWorld ref) and the entity's three angles (3 f32, finite; radians, as the entity holds them):
+// kPlayerMicrogameBytes in all. Another state, a ref that is not kWorld, a cut block or a float not finite makes the
+// message invalid. A pose without it has has_microgame false (the sender plays none). The protocol version stays 3.
+constexpr uint8_t kPlayerMicrogameTag = 0x4D;
+constexpr size_t kPlayerMicrogameBytes = 33;  // the tag included
+constexpr uint8_t kPlayerMicrogameStateLast = 6;  // Resetting
+struct PlayerMicrogame {
+  uint8_t state = 0;              // MicrogameComponent.State, 0 to kPlayerMicrogameStateLast
+  uint16_t progress = 0;          // StateProgress * 65535
+  EntityRef entity;               // a kWorld ref
+  std::array<float, 3> angles{};  // the entity's angles (+52, +56, +60)
+  bool operator==(const PlayerMicrogame&) const = default;
+};
 struct PlayerView {
   std::array<float, 3> position{};
   std::array<float, 3> angles{};
@@ -510,7 +548,11 @@ struct PlayerPose {
   PlayerRide ride;           // read only when has_ride
   bool has_turret_aim = false;  // the turret aim block (above); false: none on the wire (no turret game shown)
   PlayerTurretAim turret_aim;   // read only when has_turret_aim
-  bool repeat = false;       // the repeat mark (above); false: none on the wire (a new pose)
+  bool has_turret_fire = false;  // the turret fire block (above); false: none on the wire (needs has_turret_aim)
+  PlayerTurretFire turret_fire;  // read only when has_turret_fire
+  bool has_microgame = false;    // the microgame block (above); false: none on the wire (no microgame played)
+  PlayerMicrogame microgame;     // read only when has_microgame
+  bool repeat = false;      // the repeat mark (above); false: none on the wire (a new pose)
   bool operator==(const PlayerPose&) const = default;
 };
 

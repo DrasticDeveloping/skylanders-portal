@@ -277,6 +277,9 @@ bool ValidTurretState(uint8_t state) {
   return state == uint8_t(PlayerTurretState::kIdle) || state == uint8_t(PlayerTurretState::kLock);
 }
 
+// 2026-12-10: a microgame block's state (protocol.h PlayerMicrogame: MicrogameComponent.State 0 to 6).
+bool ValidMicrogameState(uint8_t state) { return state <= kPlayerMicrogameStateLast; }
+
 // kind u8, generation u32, mid u32, name hash u32, class hash u32: 17 bytes.
 bool PutRef(ByteWriter& w, const EntityRef& ref) {
   if (!ValidRefKind(uint8_t(ref.kind)) || !RefFieldsUsed(ref)) return false;
@@ -436,10 +439,10 @@ bool ReadPose(ByteReader& r, PlayerPose& m) {
     if (r.Ok() && !ValidElements(m.figure.elements)) return false;
   }
   if (ok && r.Ok() && r.Remaining() > 0) m.teleports = r.U16();  // stage 4 (absent before: 0)
-  // The trailing blocks (protocol.h): command, view, scale, ride, turret aim, repeat, each at most once and in that
-  // order, each exactly its size. An unknown leading byte as the first block is another version's (skipped with what
-  // follows); anywhere later, or a block out of order or cut, the message is invalid.
-  int stage = 0;  // 1: command, 2: view, 3: scale, 4: ride, 5: turret aim, 6: the repeat mark
+  // The trailing blocks (protocol.h): command, view, scale, ride, turret aim, turret fire, microgame, repeat, each at
+  // most once and in that order, each exactly its size. An unknown leading byte as the first block is another
+  // version's (skipped with what follows); anywhere later, or a block out of order or cut, the message is invalid.
+  int stage = 0;  // 1: command, 2: view, 3: scale, 4: ride, 5: turret aim, 6: turret fire, 7: microgame, 8: repeat
   bool first = true;
   while (ok && r.Ok() && r.Remaining() > 0) {
     const uint8_t lead = r.U8();
@@ -496,9 +499,26 @@ bool ReadPose(ByteReader& r, PlayerPose& m) {
       m.turret_aim.state = PlayerTurretState(state);
       m.has_turret_aim = true;
       stage = 5;
-    } else if (lead == kPlayerRepeatTag && stage < 6) {
-      m.repeat = true;  // 2026-12-04: the tag alone (protocol.h kPlayerRepeatTag)
+    } else if (lead == kPlayerTurretFireTag && stage == 5) {
+      // 2026-12-10: the turret fire block (protocol.h kPlayerTurretFireTag), only right after a turret aim block.
+      if (r.Remaining() < kPlayerTurretFireBytes - 1) return false;
+      m.turret_fire.shots = r.U8();
+      if (!GetFloats(r, m.turret_fire.aimed) || !r.Ok()) return false;
+      m.has_turret_fire = true;
       stage = 6;
+    } else if (lead == kPlayerMicrogameTag && stage < 7) {
+      // 2026-12-10: the microgame block (protocol.h kPlayerMicrogameTag).
+      if (r.Remaining() < kPlayerMicrogameBytes - 1) return false;
+      const uint8_t state = r.U8();
+      m.microgame.progress = r.U16();
+      if (!GetRef(r, m.microgame.entity) || !GetFloats(r, m.microgame.angles) || !r.Ok()) return false;
+      if (!ValidMicrogameState(state) || m.microgame.entity.kind != RefKind::kWorld) return false;
+      m.microgame.state = state;
+      m.has_microgame = true;
+      stage = 7;
+    } else if (lead == kPlayerRepeatTag && stage < 8) {
+      m.repeat = true;  // 2026-12-04: the tag alone (protocol.h kPlayerRepeatTag)
+      stage = 8;
     } else {
       if (first) return ok && r.Ok();  // another version's block: skipped with what follows it
       return false;
@@ -627,6 +647,22 @@ bool Fields(ByteWriter& w, const PlayerPose& m) {
     if (!PutRef(w, m.turret_aim.turret) || !PutFloats(w, m.turret_aim.aim) || !PutFloats(w, m.turret_aim.target)) {
       return false;
     }
+  }
+  if (m.has_turret_fire) {
+    // 2026-12-10: the turret fire block, right after the turret aim block and only with it (protocol.h
+    // kPlayerTurretFireTag).
+    if (!m.has_turret_aim) return false;
+    w.U8(kPlayerTurretFireTag);
+    w.U8(m.turret_fire.shots);
+    if (!PutFloats(w, m.turret_fire.aimed)) return false;
+  }
+  if (m.has_microgame) {
+    // 2026-12-10: the microgame block, before the repeat mark (protocol.h kPlayerMicrogameTag).
+    if (!ValidMicrogameState(m.microgame.state) || m.microgame.entity.kind != RefKind::kWorld) return false;
+    w.U8(kPlayerMicrogameTag);
+    w.U8(m.microgame.state);
+    w.U16(m.microgame.progress);
+    if (!PutRef(w, m.microgame.entity) || !PutFloats(w, m.microgame.angles)) return false;
   }
   if (m.repeat) w.U8(kPlayerRepeatTag);  // 2026-12-04: the repeat mark, last (protocol.h kPlayerRepeatTag)
   return true;
