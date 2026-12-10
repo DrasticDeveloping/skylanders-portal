@@ -1165,6 +1165,120 @@ void Scale() {
   }
 }
 
+// 2026-12-10 (ww2's raft, the launch pads' flight): the ride block after the scale block and before the repeat mark;
+// exactly its size; its kind 1 or 2; its ref a world ref; its floats finite; a pose without it reads has_ride false.
+void Ride() {
+  PlayerPose p;
+  p.pose_sequence = 12;
+  p.generation = 6;
+  p.figure.elements = kElementsKnown;
+  PlayerPose r = p;
+  r.has_ride = true;
+  r.ride.kind = PlayerRideKind::kPiece;
+  r.ride.piece = WorldRef(6, 3396, 0x11223344u, 0x55667788u);
+  r.ride.local = {12.5f, -40.0f, 3.0f};
+  CHECK(RoundTrip(r));
+  PlayerPose l = r;
+  l.ride.kind = PlayerRideKind::kLaunchPath;
+  l.ride.local = {0.f, 0.f, 0.f};
+  CHECK(RoundTrip(l));
+  // With every other block, and the repeat mark after it.
+  PlayerPose all = r;
+  all.has_command = true;
+  all.command.peer_epoch = 4;
+  all.command.magnitude = 1.f;
+  all.command.move = {0.f, 0.f, 1.f};
+  all.has_view = true;
+  all.view.fov = 1.f;
+  all.has_scale = true;
+  all.scale = 0.5f;
+  all.repeat = true;
+  CHECK(RoundTrip(all));
+  {
+    PlayerPoseShown s;
+    s.peer = 3;
+    s.pose = all;
+    CHECK(RoundTrip(s));
+  }
+  const std::vector<uint8_t> plain = EncodeMessage(p);
+  const std::vector<uint8_t> alone = EncodeMessage(r);
+  REQUIRE_OR_RETURN_VOID(alone.size() == plain.size() + kPlayerRideBytes);
+  CHECK(std::equal(plain.begin() + kMessageHeaderSize, plain.end(), alone.begin() + kMessageHeaderSize));
+  CHECK(alone[plain.size()] == kPlayerRideTag);
+  const auto sized = [](std::vector<uint8_t> b) {
+    b[2] = uint8_t((b.size() - kMessageHeaderSize) & 0xFF);
+    b[3] = uint8_t((b.size() - kMessageHeaderSize) >> 8);
+    return b;
+  };
+  // Cut, or a byte more: invalid.
+  {
+    std::vector<uint8_t> cut = alone;
+    cut.pop_back();
+    CHECK(!DecodeMessages(sized(cut)).has_value());
+    std::vector<uint8_t> more = alone;
+    more.push_back(0);
+    CHECK(!DecodeMessages(sized(more)).has_value());
+  }
+  // An unknown kind, a ref that is not a world ref, a float not finite: not written, and not read.
+  {
+    PlayerPose bad = r;
+    bad.ride.kind = PlayerRideKind(3);
+    CHECK(EncodeMessage(bad).empty());
+    std::vector<uint8_t> b = alone;
+    b[plain.size() + 1] = 3;
+    CHECK(!DecodeMessages(b).has_value());
+    b[plain.size() + 1] = 0;
+    CHECK(!DecodeMessages(b).has_value());
+  }
+  {
+    PlayerPose bad = r;
+    bad.ride.piece = SelfRef(6);
+    CHECK(EncodeMessage(bad).empty());
+    std::vector<uint8_t> b = alone;
+    b[plain.size() + 2] = uint8_t(RefKind::kSelf);  // the ref's kind; its mid and hashes set: invalid anyway
+    CHECK(!DecodeMessages(b).has_value());
+  }
+  {
+    PlayerPose bad = r;
+    bad.ride.local[1] = std::numeric_limits<float>::infinity();
+    CHECK(EncodeMessage(bad).empty());
+    std::vector<uint8_t> b = alone;
+    const uint32_t nan = 0x7FC00000u;
+    for (int i = 0; i < 4; ++i) b[b.size() - 4 + i] = uint8_t(nan >> (8 * i));
+    CHECK(!DecodeMessages(b).has_value());
+  }
+  // Two ride blocks, or a ride block after the repeat mark: invalid.
+  {
+    std::vector<uint8_t> two = alone;
+    two.insert(two.end(), alone.end() - long(kPlayerRideBytes), alone.end());
+    CHECK(!DecodeMessages(sized(two)).has_value());
+    PlayerPose rp = p;
+    rp.repeat = true;
+    std::vector<uint8_t> late = EncodeMessage(rp);  // ... repeat
+    late.insert(late.end(), alone.end() - long(kPlayerRideBytes), alone.end());
+    CHECK(!DecodeMessages(sized(late)).has_value());
+  }
+  // A ride block before the scale block: out of order, invalid.
+  {
+    PlayerPose s = p;
+    s.has_scale = true;
+    s.scale = 0.5f;
+    const std::vector<uint8_t> scale_only = EncodeMessage(s);
+    std::vector<uint8_t> early(scale_only.begin(), scale_only.end() - long(kPlayerScaleBytes));
+    early.insert(early.end(), alone.end() - long(kPlayerRideBytes), alone.end());
+    early.insert(early.end(), scale_only.end() - long(kPlayerScaleBytes), scale_only.end());
+    CHECK(!DecodeMessages(sized(early)).has_value());
+  }
+  // A pose without it reads has_ride false.
+  {
+    auto back = DecodeMessages(plain);
+    REQUIRE_OR_RETURN_VOID(back && back->size() == 1);
+    const auto* got = std::get_if<PlayerPose>(&(*back)[0]);
+    REQUIRE_OR_RETURN_VOID(got != nullptr);
+    CHECK(!got->has_ride);
+  }
+}
+
 // 2026-12-04 (a paused player's last pose sent again): the repeat mark, one tag byte after every other block, at most
 // once; the bytes before it are the pose without it; a pose without it reads repeat false.
 void Repeat() {
@@ -1751,6 +1865,7 @@ int main() {
   Moves();
   View();
   Scale();
+  Ride();
   Repeat();
   Stage5();
   Stage6();

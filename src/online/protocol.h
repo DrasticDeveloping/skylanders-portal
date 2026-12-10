@@ -436,6 +436,27 @@ constexpr float kPlayerScaleMax = 16.0f;
 // pose as a new one; a mark after a command, view or scale block makes the whole pose invalid there (dropped).
 constexpr uint8_t kPlayerRepeatTag = 0x52;
 constexpr size_t kPlayerRepeatBytes = 1;  // the tag alone
+
+// 2026-12-10 (the owner's session of 00:45: ww2's raft did not steer and lagged; the other player's flight from a
+// launch pad was not drawn): what the sender's hero rides. A block after the scale block and before the repeat mark
+// (the ordered walk: command, view, scale, ride, repeat, each at most once and in that order): the tag byte
+// kPlayerRideTag, the kind (u8, PlayerRideKind), the ride's world ref (17 bytes, a kWorld ref: the piece the hero stands
+// on, or the launch pad whose path carries it) and the hero's place relative to the piece in the piece's own frame
+// (3 f32, finite; zero for a launch path): kPlayerRideBytes in all. Another kind, a ref that is not kWorld, a cut block
+// or a float not finite makes the message invalid. A pose without it has has_ride false. The protocol version stays 3
+// (one build's decoder in a session: the Hello's build digest, as for the repeat mark).
+constexpr uint8_t kPlayerRideTag = 0x50;
+constexpr size_t kPlayerRideBytes = 31;  // the tag included
+enum class PlayerRideKind : uint8_t {
+  kPiece = 1,       // standing on a shared ride piece (a raft, a ride vehicle): `local` is its place on it
+  kLaunchPath = 2,  // carried along a launch pad's path (the pad's LaunchPathComponent); `local` is zero
+};
+struct PlayerRide {
+  PlayerRideKind kind = PlayerRideKind::kPiece;
+  EntityRef piece;                // a kWorld ref
+  std::array<float, 3> local{};  // kPiece: the hero's place in the piece's frame (its yaw undone)
+  bool operator==(const PlayerRide&) const = default;
+};
 struct PlayerView {
   std::array<float, 3> position{};
   std::array<float, 3> angles{};
@@ -461,6 +482,8 @@ struct PlayerPose {
   PlayerView view;           // read only when has_view
   bool has_scale = false;    // the scale block (above); false: none on the wire (the hero's scale is 1)
   float scale = 1.0f;        // read only when has_scale
+  bool has_ride = false;     // the ride block (above); false: none on the wire (the hero rides nothing shared)
+  PlayerRide ride;           // read only when has_ride
   bool repeat = false;       // the repeat mark (above); false: none on the wire (a new pose)
   bool operator==(const PlayerPose&) const = default;
 };
