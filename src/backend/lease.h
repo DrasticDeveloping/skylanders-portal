@@ -43,6 +43,10 @@ struct LeaseSpec {
   KindId kind = 0;
   uint16_t holder = 0;
   Duration term{};
+  // How many live leases the entity takes at once (Swap Force Online decision 69: a minigame whose own data
+  // seats a second player is joined, not refused). 1 (the default): one holder per entity, as before. A
+  // holder never takes a second seat of the same entity. 0 counts as 1.
+  uint8_t seats = 1;
 };
 
 enum class LeaseState : uint8_t { kGranted, kReported, kCommitted, kExpired, kRevoked };
@@ -98,7 +102,8 @@ class LeaseTable {
  public:
   explicit LeaseTable(const Limits& limits);
 
-  // kLeased when the entity is held, kLimit past limits.max_leases_per_peer.
+  // kLeased when the entity's seats are all held (spec.seats live leases on it; one, the default) or the
+  // holder holds one of them already, kLimit past limits.max_leases_per_peer.
   std::variant<uint32_t, Reason> Grant(const LeaseSpec& spec, const RequestKey& request,
                                        TimePoint now);
   // What Grant would answer, without granting: kNone when it would grant. The request table asks
@@ -119,7 +124,8 @@ class LeaseTable {
   // End session: revokes every live lease (kRevokedClose, as events); tombs stay so a duplicate
   // report is still answered from its key's cache (LE8). The header's own (item 4).
   void OnClose();
-  const Lease* Of(const EntityId& entity) const;  // the live (granted or reported) lease only
+  const Lease* Of(const EntityId& entity) const;  // the live (granted or reported) lease only (the oldest)
+  size_t Seated(const EntityId& entity) const;     // live leases on `entity` (its taken seats)
   const Lease* Get(uint32_t id) const;            // live or tomb
   bool PollEnd(LeaseEndEvent& out);
   size_t Held(uint16_t peer) const;  // live leases only (tombs count toward no cap)
