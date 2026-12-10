@@ -139,6 +139,27 @@ BACKEND_TEST("RM3", ModelServerRun) {
   CHECK(mine && mine->value == Val(1));
 }
 
+// A pass's kind_reason reaches the requester on its applied decision (the wire carries kind_reason for every
+// outcome, lanes.cpp); a pass without one stays 0 (RM3).
+BACKEND_TEST("RM3b", ModelServerRunPassKindReason) {
+  Rig r;
+  const EntityId e = Ready(r);
+  const size_t mark = r.session.ServerEvents().size();
+  const auto key = r.C(1).Send(lanes::ServerRun(kToggle, e), r.Now());
+  REQUIRE_OR_RETURN_VOID(key.has_value());
+  CHECK(r.session.RunUntil(
+      [&] { return FirstServerEvent(r, ServerEvent::Type::kEvaluate, 1, mark).has_value(); }, 1s));
+  CHECK(r.S().State().Put(Key(kToggle, e), Val(1), r.Now()) == PutResult::kWritten);
+  EvaluationResult pass;
+  pass.scope = Scope::kLevel;
+  pass.kind_reason = 7;
+  CHECK(r.S().SubmitEvaluation(*key, pass, r.Now()));
+  CHECK(r.session.RunUntil([&] { return Completed(r.session, 1, *key); }, 2s));
+  const auto fin = FinalFor(r.session, 1, *key);
+  REQUIRE_OR_RETURN_VOID(fin.has_value());
+  CHECK(fin->outcome == Outcome::kApplied && fin->reason == Reason::kNone && fin->kind_reason == 7);
+}
+
 BACKEND_TEST("RM4", ModelServerRunLateResultDropped) {
   TableRig t;
   const EntityId e = Ent(kGen, 1);
@@ -595,16 +616,53 @@ BACKEND_TEST("LE2", LeaseBusyRefused) {
   const Request r = t.Make(lanes::OwnerRun(kProp, e), 1, kOther);
   t.Send(r);
   CHECK(t.Final(r.key) && t.Final(r.key)->reason == Reason::kLeased);
-  // And a commit on it from another peer: `leased` too (IL7).
+  // The refusal names the lease's holder (Decision::revision), so the refused player is told who.
+  CHECK(t.Final(r.key) && t.Final(r.key)->revision == key.peer);
+  // And a commit on it from another peer: `leased` too (IL7), naming the holder too.
   const Request c = t.Make(lanes::Commit(kProp, e, Val(1)), 2, kOther);
   t.Send(c);
   CHECK(t.Final(c.key) && t.Final(c.key)->reason == Reason::kLeased);
+  CHECK(t.Final(c.key) && t.Final(c.key)->revision == key.peer);
   CHECK(t.leases.Of(e)->id == lease);
   // Past max_leases_per_peer (4): `limit` (LM7).
   for (uint32_t n = 2; n <= 4; ++n) CHECK(Granted(t, Ent(kGen, n), n).second != 0);
   const auto [fifth, none] = Granted(t, Ent(kGen, 5), 5);
   CHECK(none == 0);
   CHECK(t.Final(fifth) && t.Final(fifth)->reason == Reason::kLimit);
+}
+
+BACKEND_TEST("LE2b", KindLeasedRefusalNamesHolder) {
+  // A kind's own `leased` verdict (a lease the kind found, here under no lease of this table's subject) names the
+  // holder it gives, as the table's own lease check does (LE2): a final refusal carries it in `revision`.
+  TableRig t;
+  const EntityId e = Ent(kGen, 9);
+  constexpr uint16_t kHolder = 7;
+  t.authority.decide = [&](const Request&, const DecideContext&) -> std::optional<Verdict> {
+    Verdict v = Refusal(Reason::kLeased);
+    v.holder = kHolder;
+    return v;
+  };
+  const Request r = t.Make(lanes::OwnerRun(kProp, e), 1, kOther);
+  t.Send(r);
+  CHECK(t.leases.Of(e) == nullptr);
+  CHECK(t.Final(r.key) && t.Final(r.key)->reason == Reason::kLeased);
+  CHECK(t.Final(r.key) && t.Final(r.key)->revision == kHolder);
+  // A verdict that does not say: 0, as before.
+  t.authority.decide = [&](const Request&, const DecideContext&) -> std::optional<Verdict> {
+    return Refusal(Reason::kLeased);
+  };
+  const Request quiet = t.Make(lanes::OwnerRun(kProp, Ent(kGen, 10)), 2, kOther);
+  t.Send(quiet);
+  CHECK(t.Final(quiet.key) && t.Final(quiet.key)->reason == Reason::kLeased && t.Final(quiet.key)->revision == 0);
+  // A holder on another reason is not carried (revision means the row's revision there).
+  t.authority.decide = [&](const Request&, const DecideContext&) -> std::optional<Verdict> {
+    Verdict v = Refusal(Reason::kKind, false, 3);
+    v.holder = kHolder;
+    return v;
+  };
+  const Request other = t.Make(lanes::OwnerRun(kProp, Ent(kGen, 11)), 3, kOther);
+  t.Send(other);
+  CHECK(t.Final(other.key) && t.Final(other.key)->reason == Reason::kKind && t.Final(other.key)->revision == 0);
 }
 
 BACKEND_TEST("LE3", LeaseExpiresWithoutReport) {

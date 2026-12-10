@@ -1297,6 +1297,7 @@ bool ClientSession::SendSceneAck(const SceneBarrier& scene, TimePoint now) {
   ack.phase = ScenePhase::kAck;
   ack.end = SceneEndReason::kNone;
   ack.skips = 0;
+  ack.occurrence.reset();  // kStart's alone (protocol.h SceneBarrier)
   return Post(Lane::kGameplay, ack, now);
 }
 

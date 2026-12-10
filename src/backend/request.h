@@ -66,7 +66,8 @@ struct Decision {
   uint64_t at_lsn = 0;          // applied: complete when Replica::Completes(scope, at_lsn)
   Scope scope = Scope::kLevel;  // the scope of the writes at_lsn covers (Opus F8)
   uint32_t lease = 0;           // granted
-  uint32_t revision = 0;        // stale basis: the row's current revision
+  uint32_t revision = 0;        // stale basis: the row's current revision; `leased`: the peer whose lease holds the
+                                // subject (0: not said, an S before this), so the refused player is told who
 };
 
 struct Verdict {
@@ -75,6 +76,10 @@ struct Verdict {
   Reason reason = Reason::kNone;
   uint8_t kind_reason = 0;
   bool retryable = false;
+  uint16_t holder = 0;  // kRefuse with reason `leased`: the peer whose lease holds the subject (a lease the kind's own
+                        // check found, e.g. under another id of the same thing); a final refusal carries it in
+                        // Decision::revision as the table's own lease check does. 0: not said. In the padding before
+                        // `writes`: the layout is unchanged
   std::vector<Write> writes;  // kCommit: applied all or nothing (Sol F8); all in one scope (a mixed
                               // set is kMixedScope, refused `model`, RM11; Opus r2 N3). kOwnerRun:
                               // the grant's writes (S2-L1), applied the same way with the grant; a
@@ -134,6 +139,9 @@ class AuthoritySet {
 // EvaluationResult.
 struct EvaluationResult {
   Reason reason = Reason::kNone;
+  // A refusal's reason of the kind; for a pass, carried on the applied decision as the kind's word on it (0: none).
+  // A kind whose pass may still be settled by its rows (Swap Force Online's mover switch at its poll bound) says so
+  // here; consumers that read kind_reason only for Reason::kKind see an ordinary pass.
   uint8_t kind_reason = 0;
   bool retryable = false;
   bool server_final = false;     // S made the refusal final itself (1B item 9); ignored for a pass
@@ -272,13 +280,13 @@ class RequestTable {
   void Send(Entry& e, Outcome outcome, Reason reason, uint8_t kind_reason, bool final,
             bool server_final);
   void SendCached(const Entry& e);
-  void Apply(Entry& e, uint64_t at_lsn, Scope scope);
+  void Apply(Entry& e, uint64_t at_lsn, Scope scope, uint8_t kind_reason = 0);
   void Admit(Entry& e, TimePoint now);
   void Hold(Entry& e, TimePoint now);
   void Retry(Entry& e, Reason reason, uint8_t kind_reason);
   void Refuse(Entry& e, Reason reason, uint8_t kind_reason = 0, uint32_t revision = 0);
   void ServerFinal(Entry& e, Reason reason, uint8_t kind_reason = 0);
-  void RefuseMaybeRetry(Entry& e, Reason reason, uint8_t kind_reason, bool retryable);
+  void RefuseMaybeRetry(Entry& e, Reason reason, uint8_t kind_reason, bool retryable, uint32_t revision = 0);
   void PreconditionMissing(Entry& e, TimePoint now);
   void EndLease(uint32_t lease, uint16_t holder, LeaseEndReason why);
   // S2-L2: the kind's OnLeaseEnd writes for `lease`'s end `why`, applied all or none; nothing for

@@ -243,11 +243,12 @@ void RequestTable::SendCached(const Entry& e) {
   Emit(d);
 }
 
-void RequestTable::Apply(Entry& e, uint64_t at_lsn, Scope scope) {
+void RequestTable::Apply(Entry& e, uint64_t at_lsn, Scope scope, uint8_t kind_reason) {
   SetState(e, RequestState::kApplied);
   Decision d;
   d.key = e.request.key;
   d.outcome = Outcome::kApplied;
+  d.kind_reason = kind_reason;  // a pass's word of the kind (EvaluationResult::kind_reason); 0 for every other apply
   d.final = true;
   d.at_lsn = at_lsn;
   d.scope = scope;
@@ -306,11 +307,12 @@ void RequestTable::ServerFinal(Entry& e, Reason reason, uint8_t kind_reason) {
   Send(e, Outcome::kRefused, reason, kind_reason, true, true);
 }
 
-void RequestTable::RefuseMaybeRetry(Entry& e, Reason reason, uint8_t kind_reason, bool retryable) {
+void RequestTable::RefuseMaybeRetry(Entry& e, Reason reason, uint8_t kind_reason, bool retryable,
+                                    uint32_t revision) {
   if (retryable) {
     Retry(e, reason, kind_reason);
   } else {
-    Refuse(e, reason, kind_reason);
+    Refuse(e, reason, kind_reason, revision);
   }
 }
 
@@ -524,7 +526,7 @@ void RequestTable::DecideHead(Entry& e, TimePoint now) {
     }
   }
   if (const Lease* lease = leases_.Of(e.request.subject); lease && lease->spec.holder != key.peer) {
-    Refuse(e, Reason::kLeased);
+    Refuse(e, Reason::kLeased, 0, lease->spec.holder);  // the holder rides in `revision` (Decision)
     AfterParent(key, now);
     return;
   }
@@ -562,7 +564,9 @@ void RequestTable::TakeVerdict(Entry& e, Verdict v, TimePoint now) {
       return;
     case Verdict::Type::kRefuse:
       e.waiting = false;
-      RefuseMaybeRetry(e, VerdictReason(v), v.kind_reason, v.retryable && Resendable(e.request));
+      // A kind's `leased` verdict names its holder as the table's own lease check does (Verdict::holder).
+      RefuseMaybeRetry(e, VerdictReason(v), v.kind_reason, v.retryable && Resendable(e.request),
+                       VerdictReason(v) == Reason::kLeased ? v.holder : 0);
       AfterParent(key, now);
       return;
     case Verdict::Type::kCommit:
@@ -604,7 +608,8 @@ void RequestTable::TakeVerdict(Entry& e, Verdict v, TimePoint now) {
       // writes nothing (asked first), and a set not written refuses the grant with ApplyAll's
       // mapping (`limit`, `model`, `stale generation`), no lease made.
       if (const Reason busy = leases_.CanGrant(spec); busy != Reason::kNone) {
-        Refuse(e, busy);
+        const Lease* held = busy == Reason::kLeased ? leases_.Of(spec.entity) : nullptr;
+        Refuse(e, busy, 0, held ? held->spec.holder : 0);  // `leased`: the holder rides in `revision` (Decision)
         AfterParent(key, now);
         return;
       }
@@ -885,7 +890,7 @@ bool RequestTable::SubmitEvaluation(const RequestKey& key, const EvaluationResul
   }
   e->evaluating = false;
   if (result.reason == Reason::kNone) {
-    Apply(*e, state_.Head(), result.scope);
+    Apply(*e, state_.Head(), result.scope, result.kind_reason);
   } else if (result.server_final) {
     ServerFinal(*e, result.reason, result.kind_reason);
   } else {

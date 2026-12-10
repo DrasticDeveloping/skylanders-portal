@@ -402,6 +402,7 @@ bool ValidSceneKind(uint8_t kind) {
 // kStart's mark (protocol.h SceneBarrier); every other phase has 0, so two messages compare equal exactly
 // when they say the same.
 bool ConsistentScene(const SceneBarrier& m) {
+  if (m.occurrence && m.phase != ScenePhase::kStart) return false;  // kStart's alone
   if (m.phase == ScenePhase::kEnd) return m.end != SceneEndReason::kNone;
   if (m.phase == ScenePhase::kStart) return m.end == SceneEndReason::kNone;
   return m.end == SceneEndReason::kNone && m.skips == 0;
@@ -735,7 +736,8 @@ bool Fields(ByteWriter& w, const OwnerFlags& m) {
   w.U32(uint32_t(m.defeated));
   return true;
 }
-// phase u8, generation u32, the scene (25 bytes), kind u8, end u8, skips u8: 33 bytes.
+// phase u8, generation u32, the scene (25 bytes), kind u8, end u8, skips u8: 33 bytes; then, on a kStart
+// that names its talk's occurrence, the tag kSceneOccurrenceTag and the occurrence (u32): 38 bytes.
 bool Fields(ByteWriter& w, const SceneBarrier& m) {
   if (!ValidScenePhase(uint8_t(m.phase)) || !ValidSceneKind(uint8_t(m.kind)) ||
       uint8_t(m.end) > uint8_t(SceneEndReason::kOther) || !ConsistentScene(m)) {
@@ -747,6 +749,10 @@ bool Fields(ByteWriter& w, const SceneBarrier& m) {
   w.U8(uint8_t(m.kind));
   w.U8(uint8_t(m.end));
   w.U8(m.skips);
+  if (m.occurrence) {
+    w.U8(kSceneOccurrenceTag);
+    w.U32(*m.occurrence);
+  }
   return true;
 }
 
@@ -976,6 +982,17 @@ std::optional<Message> DecodeKnown(MessageType type, std::span<const uint8_t> bo
       m.kind = SceneKind(kind);
       // An unknown end reason reads as "other", as an unknown refusal reason does.
       m.end = end <= uint8_t(SceneEndReason::kOther) ? SceneEndReason(end) : SceneEndReason::kOther;
+      // The occurrence block (protocol.h SceneBarrier): absent in the version before (none); another tag is a
+      // later version's block and is skipped with what follows; the tag with its u32 cut short is invalid.
+      if (ok && r.Ok() && r.Remaining() > 0) {
+        const uint8_t tag = r.U8();
+        if (tag == kSceneOccurrenceTag) {
+          if (r.Remaining() < 4) return std::nullopt;
+          m.occurrence = r.U32();
+        } else {
+          r.Bytes(r.Remaining());
+        }
+      }
       ok = ok && ConsistentScene(m);
       result = m;
       break;
