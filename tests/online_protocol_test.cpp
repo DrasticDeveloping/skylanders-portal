@@ -1403,6 +1403,215 @@ void TurretAim() {
   }
 }
 
+// 2026-12-10 (the other player's turret shots): the turret fire block right after the turret aim block and only with
+// it; exactly its size; its floats finite; a pose without it reads has_turret_fire false.
+void TurretFire() {
+  PlayerPose p;
+  p.pose_sequence = 14;
+  p.generation = 7;
+  p.figure.elements = kElementsKnown;
+  PlayerPose a = p;
+  a.has_turret_aim = true;
+  a.turret_aim.state = PlayerTurretState::kIdle;
+  a.turret_aim.turret = WorldRef(7, 3216, 0x0BADF00Du, 0x12345678u);
+  a.turret_aim.aim = {1250.0f, -80.5f, 300.0f};
+  a.turret_aim.target = {1250.0f, -80.5f, 300.0f};
+  PlayerPose f = a;
+  f.has_turret_fire = true;
+  f.turret_fire.shots = 255;
+  f.turret_fire.aimed = {900.0f, 10.0f, 120.0f};
+  CHECK(RoundTrip(f));
+  f.turret_fire.shots = 0;
+  CHECK(RoundTrip(f));
+  // With the microgame block and the repeat mark after it.
+  PlayerPose all = f;
+  all.has_microgame = true;
+  all.microgame.state = 1;
+  all.microgame.progress = 40000;
+  all.microgame.entity = WorldRef(7, 3400, 0x3u, 0x4u);
+  all.repeat = true;
+  CHECK(RoundTrip(all));
+  {
+    PlayerPoseShown s;
+    s.peer = 3;
+    s.pose = all;
+    CHECK(RoundTrip(s));
+  }
+  // Without the aim block: not written.
+  {
+    PlayerPose bad = p;
+    bad.has_turret_fire = true;
+    CHECK(EncodeMessage(bad).empty());
+  }
+  const std::vector<uint8_t> aimed = EncodeMessage(a);
+  const std::vector<uint8_t> fired = EncodeMessage(f);
+  REQUIRE_OR_RETURN_VOID(fired.size() == aimed.size() + kPlayerTurretFireBytes);
+  CHECK(std::equal(aimed.begin() + kMessageHeaderSize, aimed.end(), fired.begin() + kMessageHeaderSize));
+  CHECK(fired[aimed.size()] == kPlayerTurretFireTag);
+  const auto sized = [](std::vector<uint8_t> b) {
+    b[2] = uint8_t((b.size() - kMessageHeaderSize) & 0xFF);
+    b[3] = uint8_t((b.size() - kMessageHeaderSize) >> 8);
+    return b;
+  };
+  // Cut, or a byte more: invalid.
+  {
+    std::vector<uint8_t> cut = fired;
+    cut.pop_back();
+    CHECK(!DecodeMessages(sized(cut)).has_value());
+    std::vector<uint8_t> more = fired;
+    more.push_back(0);
+    CHECK(!DecodeMessages(sized(more)).has_value());
+  }
+  // A float not finite: not written, and not read.
+  {
+    PlayerPose bad = f;
+    bad.turret_fire.aimed[1] = std::numeric_limits<float>::infinity();
+    CHECK(EncodeMessage(bad).empty());
+    std::vector<uint8_t> b = fired;
+    const uint32_t nan = 0x7FC00000u;
+    for (int i = 0; i < 4; ++i) b[b.size() - 4 + i] = uint8_t(nan >> (8 * i));
+    CHECK(!DecodeMessages(b).has_value());
+  }
+  // The fire block as the first trailing block reads as another version's block (skipped, no fire); after a block
+  // other than the aim block, twice, or after the repeat mark: invalid.
+  {
+    const std::vector<uint8_t> plain = EncodeMessage(p);
+    std::vector<uint8_t> alone = plain;
+    alone.insert(alone.end(), fired.end() - long(kPlayerTurretFireBytes), fired.end());
+    auto skipped = DecodeMessages(sized(alone));
+    REQUIRE_OR_RETURN_VOID(skipped && skipped->size() == 1);
+    const auto* got = std::get_if<PlayerPose>(&(*skipped)[0]);
+    REQUIRE_OR_RETURN_VOID(got != nullptr);
+    CHECK(!got->has_turret_fire);
+    PlayerPose scaled = p;
+    scaled.has_scale = true;
+    scaled.scale = 0.5f;
+    std::vector<uint8_t> after_scale = EncodeMessage(scaled);
+    after_scale.insert(after_scale.end(), fired.end() - long(kPlayerTurretFireBytes), fired.end());
+    CHECK(!DecodeMessages(sized(after_scale)).has_value());
+    std::vector<uint8_t> two = fired;
+    two.insert(two.end(), fired.end() - long(kPlayerTurretFireBytes), fired.end());
+    CHECK(!DecodeMessages(sized(two)).has_value());
+    PlayerPose rp = a;
+    rp.repeat = true;
+    std::vector<uint8_t> late = EncodeMessage(rp);
+    late.insert(late.end(), fired.end() - long(kPlayerTurretFireBytes), fired.end());
+    CHECK(!DecodeMessages(sized(late)).has_value());
+  }
+  // A pose with the aim block alone reads has_turret_fire false.
+  {
+    auto back = DecodeMessages(aimed);
+    REQUIRE_OR_RETURN_VOID(back && back->size() == 1);
+    const auto* got = std::get_if<PlayerPose>(&(*back)[0]);
+    REQUIRE_OR_RETURN_VOID(got != nullptr);
+    CHECK(got->has_turret_aim);
+    CHECK(!got->has_turret_fire);
+  }
+}
+
+// 2026-12-10 (a giant chest's mash and a gift box's open on the other window): the microgame block after every block
+// but the repeat mark; exactly its size; its state 0 to 6; its ref a world ref; its floats finite; a pose without it
+// reads has_microgame false.
+void Microgame() {
+  PlayerPose p;
+  p.pose_sequence = 15;
+  p.generation = 7;
+  p.figure.elements = kElementsKnown;
+  PlayerPose m = p;
+  m.has_microgame = true;
+  m.microgame.state = 0;
+  m.microgame.progress = 0;
+  m.microgame.entity = WorldRef(7, 3400, 0x3u, 0x4u);
+  m.microgame.angles = {0.0f, 0.0f, 1.5707964f};
+  CHECK(RoundTrip(m));
+  for (uint8_t s = 0; s <= kPlayerMicrogameStateLast; ++s) {
+    PlayerPose each = m;
+    each.microgame.state = s;
+    each.microgame.progress = uint16_t(s * 9000u + 1u);
+    CHECK(RoundTrip(each));
+  }
+  m.microgame.progress = 65535;
+  CHECK(RoundTrip(m));
+  // With the ride block before it and the repeat mark after it.
+  PlayerPose all = m;
+  all.has_ride = true;
+  all.ride.kind = PlayerRideKind::kPiece;
+  all.ride.piece = WorldRef(7, 3300, 0x1u, 0x2u);
+  all.repeat = true;
+  CHECK(RoundTrip(all));
+  const std::vector<uint8_t> plain = EncodeMessage(p);
+  const std::vector<uint8_t> alone = EncodeMessage(m);
+  REQUIRE_OR_RETURN_VOID(alone.size() == plain.size() + kPlayerMicrogameBytes);
+  CHECK(std::equal(plain.begin() + kMessageHeaderSize, plain.end(), alone.begin() + kMessageHeaderSize));
+  CHECK(alone[plain.size()] == kPlayerMicrogameTag);
+  const auto sized = [](std::vector<uint8_t> b) {
+    b[2] = uint8_t((b.size() - kMessageHeaderSize) & 0xFF);
+    b[3] = uint8_t((b.size() - kMessageHeaderSize) >> 8);
+    return b;
+  };
+  {
+    std::vector<uint8_t> cut = alone;
+    cut.pop_back();
+    CHECK(!DecodeMessages(sized(cut)).has_value());
+    std::vector<uint8_t> more = alone;
+    more.push_back(0);
+    CHECK(!DecodeMessages(sized(more)).has_value());
+  }
+  // A state past Resetting, a ref that is not a world ref, a float not finite: not written, and not read.
+  {
+    PlayerPose bad = m;
+    bad.microgame.state = kPlayerMicrogameStateLast + 1;
+    CHECK(EncodeMessage(bad).empty());
+    std::vector<uint8_t> b = alone;
+    b[plain.size() + 1] = kPlayerMicrogameStateLast + 1;
+    CHECK(!DecodeMessages(b).has_value());
+  }
+  {
+    PlayerPose bad = m;
+    bad.microgame.entity = SelfRef(7);
+    CHECK(EncodeMessage(bad).empty());
+    std::vector<uint8_t> b = alone;
+    b[plain.size() + 4] = uint8_t(RefKind::kSelf);
+    CHECK(!DecodeMessages(b).has_value());
+  }
+  {
+    PlayerPose bad = m;
+    bad.microgame.angles[0] = std::numeric_limits<float>::quiet_NaN();
+    CHECK(EncodeMessage(bad).empty());
+    std::vector<uint8_t> b = alone;
+    const uint32_t inf = 0x7F800000u;
+    for (int i = 0; i < 4; ++i) b[b.size() - 4 + i] = uint8_t(inf >> (8 * i));
+    CHECK(!DecodeMessages(b).has_value());
+  }
+  // Twice, after the repeat mark, or before the turret aim block: invalid.
+  {
+    std::vector<uint8_t> two = alone;
+    two.insert(two.end(), alone.end() - long(kPlayerMicrogameBytes), alone.end());
+    CHECK(!DecodeMessages(sized(two)).has_value());
+    PlayerPose rp = p;
+    rp.repeat = true;
+    std::vector<uint8_t> late = EncodeMessage(rp);
+    late.insert(late.end(), alone.end() - long(kPlayerMicrogameBytes), alone.end());
+    CHECK(!DecodeMessages(sized(late)).has_value());
+    PlayerPose aim = p;
+    aim.has_turret_aim = true;
+    aim.turret_aim.state = PlayerTurretState::kIdle;
+    aim.turret_aim.turret = WorldRef(7, 3216, 0x0BADF00Du, 0x12345678u);
+    const std::vector<uint8_t> aim_only = EncodeMessage(aim);
+    std::vector<uint8_t> early(aim_only.begin(), aim_only.end() - long(kPlayerTurretAimBytes));
+    early.insert(early.end(), alone.end() - long(kPlayerMicrogameBytes), alone.end());
+    early.insert(early.end(), aim_only.end() - long(kPlayerTurretAimBytes), aim_only.end());
+    CHECK(!DecodeMessages(sized(early)).has_value());
+  }
+  {
+    auto back = DecodeMessages(plain);
+    REQUIRE_OR_RETURN_VOID(back && back->size() == 1);
+    const auto* got = std::get_if<PlayerPose>(&(*back)[0]);
+    REQUIRE_OR_RETURN_VOID(got != nullptr);
+    CHECK(!got->has_microgame);
+  }
+}
+
 // 2026-12-04 (a paused player's last pose sent again): the repeat mark, one tag byte after every other block, at most
 // once; the bytes before it are the pose without it; a pose without it reads repeat false.
 void Repeat() {
@@ -1991,6 +2200,8 @@ int main() {
   Scale();
   Ride();
   TurretAim();
+  TurretFire();
+  Microgame();
   Repeat();
   Stage5();
   Stage6();
