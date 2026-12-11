@@ -181,6 +181,39 @@ void Version2RoundTrips() {
   CHECK(std::string(RefusalReasonName(RefusalReason::kExitBeforeEnter)) == "exit before enter");
 }
 
+// A telegram request's messenger place (its authored identity when the client has it unbound): trailing, both words
+// or none; a request without it reads as none, and one with half of it is neither encoded nor decoded.
+void MessengerPlace() {
+  WorldRequest r = SampleRequests()[3];  // the telegram request
+  const size_t plain = EncodeMessage(r).size();
+  r.messenger_zone = NameHash("ww1_viewfinder");
+  r.messenger_place = (3u << 16) | 41;
+  CHECK(RoundTrip(r));
+  CHECK(EncodeMessage(r).size() == plain + 8);
+  WorldRequest half = r;
+  half.messenger_place = 0;
+  CHECK(EncodeMessage(half).empty());
+  // Its words cut off (a request from before it): reads as none.
+  std::vector<uint8_t> b = EncodeMessage(r);
+  REQUIRE_OR_RETURN_VOID(b.size() == plain + 8);
+  b.resize(plain);
+  b[2] = uint8_t(b.size() - kMessageHeaderSize);  // the length (under 256 here)
+  b[3] = 0;
+  auto back = DecodeMessages(b);
+  REQUIRE_OR_RETURN_VOID(back && back->size() == 1);
+  const auto* got = std::get_if<WorldRequest>(&(*back)[0]);
+  REQUIRE_OR_RETURN_VOID(got != nullptr);
+  CHECK(got->messenger_zone == 0 && got->messenger_place == 0 && got->key == r.key);
+  // A 4-byte tail after the verdict (a later field, not the place): ignored, the request as without it.
+  b.insert(b.end(), {0x5A, 0x5A, 0x5A, 0x5A});
+  b[2] = uint8_t(b.size() - kMessageHeaderSize);
+  back = DecodeMessages(b);
+  REQUIRE_OR_RETURN_VOID(back && back->size() == 1);
+  got = std::get_if<WorldRequest>(&(*back)[0]);
+  REQUIRE_OR_RETURN_VOID(got != nullptr);
+  CHECK(got->messenger_zone == 0 && got->messenger_place == 0 && got->key == r.key);
+}
+
 // Stage 1B item 9: the client's verdict on a trigger request (amendment l 3.3), and the two refusals
 // amendment l adds.
 void Version2Item9() {
@@ -2188,6 +2221,7 @@ int main() {
 
   Version2RoundTrips();
   Version2Item9();
+  MessengerPlace();
   Version2Item11();
   Version2LateStep();
   Version2Limits();

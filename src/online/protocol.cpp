@@ -737,6 +737,11 @@ bool Fields(ByteWriter& w, const WorldRequest& m) {
   w.U32(m.event_bits);
   w.U32(m.pose_sequence);
   w.U8(uint8_t(m.checks));  // item 9: a trailing byte, so a request without it reads as kPassed
+  if ((m.messenger_zone == 0) != (m.messenger_place == 0)) return false;  // both or none
+  if (m.messenger_zone != 0) {  // the messenger's authored place: trailing, only when set
+    w.U32(m.messenger_zone);
+    w.U32(m.messenger_place);
+  }
   return true;
 }
 bool Fields(ByteWriter& w, const WorldDecision& m) {
@@ -974,6 +979,13 @@ std::optional<Message> DecodeKnown(MessageType type, std::span<const uint8_t> bo
         const uint8_t checks = r.U8();
         if (checks > uint8_t(TriggerChecks::kNotRun)) return std::nullopt;
         m.checks = TriggerChecks(checks);
+      }
+      if (ok && r.Ok() && r.Remaining() >= 8) {
+        // The messenger's authored place (absent before: none); both words, neither 0. A shorter tail is a later
+        // field this version does not know: ignored, as for any message.
+        m.messenger_zone = r.U32();
+        m.messenger_place = r.U32();
+        if (!r.Ok() || m.messenger_zone == 0 || m.messenger_place == 0) return std::nullopt;
       }
       result = m;
       break;

@@ -596,6 +596,12 @@ struct WorldRequest {
   uint32_t pose_sequence = 0;  // the pose the request was made at; 0 (needs none): a skip only,
                                // a trigger or telegram request with 0 is refused `unsupported`
   TriggerChecks checks = TriggerChecks::kPassed;
+  // A telegram request whose messenger is not bound on the client (its ref is the client's own number: S's copy may
+  // sleep, so S never had it live): the messenger's authored place, the level's own identity of a placed entity
+  // (zone hash, walk << 16 | list index, as the backend's placed key). Both 0: none (S resolves the ref alone). A
+  // trailing pair, written only when set, so a request without it reads as none.
+  uint32_t messenger_zone = 0;
+  uint32_t messenger_place = 0;
   bool operator==(const WorldRequest&) const = default;
 };
 
