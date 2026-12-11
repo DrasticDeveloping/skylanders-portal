@@ -980,8 +980,9 @@ std::optional<Message> DecodeKnown(MessageType type, std::span<const uint8_t> bo
         if (checks > uint8_t(TriggerChecks::kNotRun)) return std::nullopt;
         m.checks = TriggerChecks(checks);
       }
-      if (ok && r.Ok() && r.Remaining() > 0) {
-        // The messenger's authored place (absent before: none); both words, neither 0.
+      if (ok && r.Ok() && r.Remaining() >= 8) {
+        // The messenger's authored place (absent before: none); both words, neither 0. A shorter tail is a later
+        // field this version does not know: ignored, as for any message.
         m.messenger_zone = r.U32();
         m.messenger_place = r.U32();
         if (!r.Ok() || m.messenger_zone == 0 || m.messenger_place == 0) return std::nullopt;

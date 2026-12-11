@@ -204,6 +204,14 @@ void MessengerPlace() {
   const auto* got = std::get_if<WorldRequest>(&(*back)[0]);
   REQUIRE_OR_RETURN_VOID(got != nullptr);
   CHECK(got->messenger_zone == 0 && got->messenger_place == 0 && got->key == r.key);
+  // A 4-byte tail after the verdict (a later field, not the place): ignored, the request as without it.
+  b.insert(b.end(), {0x5A, 0x5A, 0x5A, 0x5A});
+  b[2] = uint8_t(b.size() - kMessageHeaderSize);
+  back = DecodeMessages(b);
+  REQUIRE_OR_RETURN_VOID(back && back->size() == 1);
+  got = std::get_if<WorldRequest>(&(*back)[0]);
+  REQUIRE_OR_RETURN_VOID(got != nullptr);
+  CHECK(got->messenger_zone == 0 && got->messenger_place == 0 && got->key == r.key);
 }
 
 // Stage 1B item 9: the client's verdict on a trigger request (amendment l 3.3), and the two refusals
